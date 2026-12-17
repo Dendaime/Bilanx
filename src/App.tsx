@@ -435,6 +435,16 @@ export default function App() {
     }
   }
 
+  async function handleDeleteAccount(acc: Account) {
+    if (!window.confirm(`¿Eliminar la cuenta "${acc.name}"?`)) return;
+    try {
+      await deleteDoc(doc(db, 'accounts', acc.id));
+      setStatusMsg(`Cuenta "${acc.name}" eliminada.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `accounts/${acc.id}`);
+    }
+  }
+
   async function handleReceiptUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1492,6 +1502,38 @@ export default function App() {
               </form>
 
               <div className="space-y-4">
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                  <h3 className="font-semibold mb-3">Tus cuentas ({accounts.length})</h3>
+                  {accounts.length === 0 ? (
+                    <p className="text-xs text-slate-400">Todavía no creaste cuentas.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {accounts.map((acc) => (
+                        <div
+                          key={acc.id}
+                          className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium truncate">{acc.name}</p>
+                            <p className="text-xs text-slate-400">
+                              {acc.institution || acc.type} · {acc.currency}
+                              {acc.alias ? ` · ${acc.alias}` : ''}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAccount(acc)}
+                            className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 shrink-0"
+                            title="Eliminar cuenta"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="font-semibold">Categorías ({categories.length})</h3>

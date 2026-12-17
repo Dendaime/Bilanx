@@ -146,12 +146,38 @@ export default async function handler(req, res) {
         const isIncome = Boolean(mpUserId && collectorId && collectorId === mpUserId);
         const txType = isIncome ? 'income' : 'expense';
 
+        const methodLabels = {
+          account_money: 'Dinero en cuenta',
+          debit_card: 'Tarjeta de débito',
+          credit_card: 'Tarjeta de crédito',
+          bank_transfer: 'Transferencia',
+          ticket: 'Efectivo'
+        };
+        const methodLabel = methodLabels[p.payment_type_id] || methodLabels[p.payment_method_id] || p.payment_method_id || '';
+
+        const itemTitle = p.additional_info?.items?.[0]?.title;
+        const poi = p.point_of_interaction || {};
+        const bankInfo = poi.transaction_data?.bank_info || {};
+        const counterpartyName = isIncome
+          ? bankInfo.payer?.account_holder_name || [p.payer?.first_name, p.payer?.last_name].filter(Boolean).join(' ')
+          : bankInfo.collector?.account_holder_name || poi.business_info?.branch || poi.business_info?.unit;
+
+        const rawDesc = p.description && p.description !== 'Varios' && p.description !== 'recurring_payment'
+          ? p.description
+          : '';
+        const primaryLabel =
+          itemTitle ||
+          rawDesc ||
+          p.statement_descriptor ||
+          counterpartyName ||
+          (p.operation_type === 'recurring_payment' ? 'Suscripción / Débito automático' : p.description || 'Movimiento Mercado Pago');
+
         const descParts = [
-          p.description,
-          p.statement_descriptor,
-          p.payment_method_id ? `(${p.payment_method_id})` : ''
+          primaryLabel,
+          counterpartyName && counterpartyName !== primaryLabel ? counterpartyName : '',
+          methodLabel ? `(${methodLabel})` : ''
         ].filter(Boolean);
-        const desc = String(descParts.join(' · ') || p.operation_type || 'Movimiento Mercado Pago').slice(0, 200);
+        const desc = String(descParts.join(' · ')).slice(0, 200);
         const categoryId = await matchCategoryByRules(uid, desc, txType);
 
         await ref.set({
@@ -164,7 +190,7 @@ export default async function handler(req, res) {
           currency: p.currency_id === 'USD' ? 'USD' : 'ARS',
           occurredAt: p.date_approved || p.date_created || new Date().toISOString(),
           description: desc,
-          merchant: String(p.statement_descriptor || p.description || '').slice(0, 120),
+          merchant: String(counterpartyName || p.statement_descriptor || primaryLabel || '').slice(0, 120),
           source: 'mercadopago',
           externalId: String(p.id),
           idempotencyHash: docId,
