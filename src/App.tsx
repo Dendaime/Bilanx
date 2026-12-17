@@ -109,7 +109,6 @@ export default function App() {
   const [mpAccountId, setMpAccountId] = useState('');
   const [mpConnected, setMpConnected] = useState(false);
   const [mpEditingToken, setMpEditingToken] = useState(false);
-  const [reportProgress, setReportProgress] = useState<{ percent: number; label: string } | null>(null);
   const [mpBeginDate, setMpBeginDate] = useState(() => {
     const d = new Date();
     d.setMonth(d.getMonth() - 3);
@@ -683,79 +682,6 @@ export default function App() {
     }
   }
 
-  async function handleMercadoPagoFullReport() {
-    const u = await ensureSignedIn();
-    if (!u) return;
-    setBusy(true);
-    setStatusMsg(null);
-    setReportProgress({ percent: 15, label: 'Solicitando reporte a Mercado Pago...' });
-
-    try {
-      const idToken = await u.getIdToken();
-      const callApi = async (payload: Record<string, unknown>) => {
-        const resp = await fetch('/api/mercadopago/release-report', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${idToken}`
-          },
-          body: JSON.stringify({
-            accessToken: mpToken || undefined,
-            accountId: mpAccountId || accounts[0]?.id,
-            beginDate: mpBeginDate || undefined,
-            endDate: mpEndDate || undefined,
-            ...payload
-          })
-        });
-        const json = await resp.json();
-        if (!resp.ok) throw new Error(json.error || 'Error con reporte completo de Mercado Pago.');
-        return json;
-      };
-
-      const gen = await callApi({ action: 'generate' });
-      let readyFileName: string | null = null;
-      const maxAttempts = 75; // Hasta 5 minutos (75 x 4s)
-
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const elapsedSec = attempt * 4;
-        const pct = Math.min(85, 18 + Math.round((attempt / maxAttempts) * 67));
-        setReportProgress({
-          percent: pct,
-          label: `Generando reporte en Mercado Pago (${elapsedSec}s)...`
-        });
-        await new Promise((r) => setTimeout(r, 4000));
-        const chk = await callApi({
-          action: 'check',
-          previousFiles: gen.previousFiles,
-          fileName: gen.fileName
-        });
-        if (chk.ready && chk.fileName) {
-          readyFileName = chk.fileName;
-          break;
-        }
-      }
-
-      if (!readyFileName) {
-        throw new Error(
-          'Mercado Pago no terminó de generar el archivo tras 5 minutos. Probá con un rango más chico o verificá que tu cuenta tenga reportes habilitados en Mercado Pago.'
-        );
-      }
-
-      setReportProgress({ percent: 92, label: 'Descargando e importando movimientos...' });
-      const imp = await callApi({ action: 'import', fileName: readyFileName });
-      setReportProgress({ percent: 100, label: '¡Importación completada!' });
-      setStatusMsg(
-        `Reporte completo (${imp.fileName}): ${imp.created} movimientos nuevos, ${imp.skipped} ya existentes.`
-      );
-      setTimeout(() => setReportProgress(null), 4000);
-    } catch (err) {
-      setReportProgress(null);
-      setStatusMsg(err instanceof Error ? err.message : 'Error con reporte completo.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const pendingTxs = useMemo(() => transactions.filter((t) => t.status === 'pending'), [transactions]);
   const confirmedTxs = useMemo(() => transactions.filter((t) => t.status === 'confirmed'), [transactions]);
 
@@ -1235,37 +1161,13 @@ export default function App() {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="mt-1 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold"
+                    className="mt-1 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold transition disabled:opacity-50"
                   >
-                    Sincronizar rango
+                    Sincronizar pagos y compras
                   </button>
-                  <div className="pt-1.5 border-t border-slate-800/80 space-y-2">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleMercadoPagoFullReport}
-                      className="w-full py-1.5 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold transition disabled:opacity-50"
-                      title="Incluye transferencias CBU/CVU y rendimientos"
-                    >
-                      {reportProgress ? 'Procesando reporte...' : 'Traer reporte completo (CBU/CVU)'}
-                    </button>
-                    {reportProgress && (
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] text-slate-300">
-                          <span className="truncate">{reportProgress.label}</span>
-                          <span className="font-semibold text-emerald-400 shrink-0 ml-2">
-                            {reportProgress.percent}%
-                          </span>
-                        </div>
-                        <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full bg-emerald-500 transition-all duration-500"
-                            style={{ width: `${reportProgress.percent}%` }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Excluye transferencias (cárgalas con comprobante IA).
+                  </p>
                 </form>
               </div>
 

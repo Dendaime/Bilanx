@@ -119,9 +119,16 @@ export default async function handler(req, res) {
     };
 
     const GENERIC_LABELS = new Set([
+      'null',
+      'undefined',
+      'none',
+      'n/a',
       'varios',
       'intra mp',
       'intra_mp',
+      'digital_accounts_cards',
+      'bank transfer',
+      'bank_transfer',
       'recurring_payment',
       'regular_payment',
       'money_transfer',
@@ -133,10 +140,21 @@ export default async function handler(req, res) {
       'others',
       'otros'
     ]);
+
+    const FRIENDLY_ALIASES = {
+      'transport - qrc': 'SUBE / Transporte (QR)',
+      'transport_qrc': 'SUBE / Transporte (QR)',
+      'pago de cuotas de mercado crédito': 'Créditos de Mercado Pago · Pago de cuotas'
+    };
+
     const cleanLabel = (val) => {
       const s = String(val || '').trim();
       if (!s) return '';
-      if (GENERIC_LABELS.has(s.toLowerCase())) return '';
+      const lower = s.toLowerCase();
+      if (GENERIC_LABELS.has(lower)) return '';
+      if (FRIENDLY_ALIASES[lower]) return FRIENDLY_ALIASES[lower];
+      // Descartar identificadores técnicos en snake_case (ej: digital_accounts_cards)
+      if (/^[a-z0-9]+(_[a-z0-9]+)+$/.test(s)) return '';
       return s;
     };
 
@@ -178,6 +196,16 @@ export default async function handler(req, res) {
 
       for (const p of results) {
         if (p.status !== 'approved') continue;
+
+        // Excluir transferencias (se cargan con comprobantes IA para tener destinatario real y CBU/Alias)
+        if (
+          p.operation_type === 'money_transfer' ||
+          p.operation_type === 'account_fund' ||
+          p.payment_type_id === 'bank_transfer'
+        ) {
+          continue;
+        }
+
         const docId = buildIdempotencyId('mp', uid, String(p.id));
         const ref = adminDb.collection('transactions').doc(docId);
         const snap = await ref.get();
@@ -196,7 +224,6 @@ export default async function handler(req, res) {
           account_money: 'Dinero disponible',
           debit_card: 'Tarjeta de débito',
           credit_card: 'Tarjeta de crédito',
-          bank_transfer: 'Transferencia',
           ticket: 'Efectivo'
         };
         const methodLabel = methodLabels[p.payment_type_id] || methodLabels[p.payment_method_id] || '';
@@ -225,26 +252,16 @@ export default async function handler(req, res) {
         const stmtDesc = cleanLabel(p.statement_descriptor);
 
         const opFallback =
-          p.operation_type === 'money_transfer'
-            ? isIncome
-              ? 'Transferencia recibida'
-              : 'Transferencia enviada'
-            : p.operation_type === 'recurring_payment'
-              ? 'Suscripción / Débito automático'
-              : p.operation_type === 'account_fund'
-                ? 'Ingreso de dinero'
-                : 'Pago Mercado Pago';
+          p.operation_type === 'recurring_payment'
+            ? 'Suscripción / Débito automático'
+            : p.operation_type === 'cellphone_recharge'
+              ? 'Recarga de celular'
+              : 'Pago Mercado Pago';
 
-        const primaryLabel = counterpartyName || itemTitle || rawDesc || stmtDesc || opFallback;
-
+        // Priorizar descripción legible (itemTitle / rawDesc / stmtDesc) antes que códigos de sucursal
+        const primaryLabel = itemTitle || rawDesc || counterpartyName || stmtDesc || opFallback;
         const subtitle =
-          p.operation_type === 'money_transfer' && counterpartyName
-            ? isIncome
-              ? 'Transferencia recibida'
-              : 'Transferencia enviada'
-            : rawDesc && rawDesc !== primaryLabel
-              ? rawDesc
-              : '';
+          counterpartyName && counterpartyName !== primaryLabel ? counterpartyName : '';
 
         const descParts = [primaryLabel, subtitle, methodLabel ? `(${methodLabel})` : ''].filter(Boolean);
         const desc = String(descParts.join(' · ')).slice(0, 200);
