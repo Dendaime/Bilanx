@@ -141,6 +141,8 @@ export default async function handler(req, res) {
       return res.status(200).json({ deduplicated: true, id: docId, transaction: existing.data() });
     }
 
+    const canStoreReceipt = typeof imageBase64 === 'string' && imageBase64.length <= 900000;
+
     const txData = {
       ownerId: uid,
       type: txType,
@@ -159,10 +161,19 @@ export default async function handler(req, res) {
       operationNumber: String(extracted.operationNumber || '').slice(0, 64),
       counterpartyCbuCvu: cbu.slice(0, 32),
       counterpartyAlias: alias.slice(0, 64),
+      hasReceipt: canStoreReceipt,
       createdAt: new Date().toISOString()
     };
 
     await docRef.set(txData);
+    if (canStoreReceipt) {
+      await adminDb.collection('receiptFiles').doc(docId).set({
+        ownerId: uid,
+        mimeType: String(mimeType).slice(0, 80),
+        base64: imageBase64,
+        createdAt: new Date().toISOString()
+      });
+    }
     return res.status(201).json({ deduplicated: false, id: docId, transaction: txData });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Error interno en ingesta.' });

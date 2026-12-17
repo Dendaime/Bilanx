@@ -5,6 +5,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   query,
   setDoc,
@@ -18,6 +19,7 @@ import {
   ArrowUpRight,
   Check,
   CreditCard,
+  Eye,
   FileSpreadsheet,
   Inbox,
   LayoutDashboard,
@@ -25,7 +27,9 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
   Upload,
   Wallet
@@ -110,12 +114,24 @@ export default function App() {
   const [editAccInitial, setEditAccInitial] = useState('0');
   const [editAccCutoff, setEditAccCutoff] = useState('');
 
-  // Category CRUD state
+  // Category CRUD & Parametrización state
+  const [paramSubTab, setParamSubTab] = useState<'accounts' | 'categories'>('accounts');
   const [newCatName, setNewCatName] = useState('');
   const [newCatType, setNewCatType] = useState<'expense' | 'income'>('expense');
+  const [newCatColor, setNewCatColor] = useState('#f59e0b');
+  const [catFilterType, setCatFilterType] = useState<'all' | 'expense' | 'income'>('all');
+  const [catSearch, setCatSearch] = useState('');
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
   const [editCatName, setEditCatName] = useState('');
   const [editCatType, setEditCatType] = useState<'expense' | 'income'>('expense');
+
+  // Receipt viewer modal state
+  const [receiptModal, setReceiptModal] = useState<{
+    title: string;
+    mimeType: string;
+    dataUrl: string;
+  } | null>(null);
+  const [loadingReceipt, setLoadingReceipt] = useState(false);
 
   // Mercado Pago sync state
   const [mpToken, setMpToken] = useState('');
@@ -566,7 +582,7 @@ export default function App() {
         ownerId: u.uid,
         name: name.slice(0, 60),
         type: newCatType,
-        color: newCatType === 'income' ? '#10b981' : '#f59e0b',
+        color: newCatColor || (newCatType === 'income' ? '#10b981' : '#f59e0b'),
         createdAt: new Date().toISOString()
       });
       setNewCatName('');
@@ -609,6 +625,33 @@ export default function App() {
     }
   }
 
+  async function handleViewReceipt(tx: Transaction) {
+    setLoadingReceipt(true);
+    try {
+      const snap = await getDoc(doc(db, 'receiptFiles', tx.id));
+      if (!snap.exists()) {
+        setStatusMsg('No se encontró el archivo adjunto para este comprobante.');
+        return;
+      }
+      const data = snap.data() as { mimeType?: string; base64?: string };
+      const mime = data.mimeType || 'image/jpeg';
+      const b64 = data.base64 || '';
+      if (!b64) {
+        setStatusMsg('El archivo del comprobante está vacío.');
+        return;
+      }
+      setReceiptModal({
+        title: tx.description,
+        mimeType: mime,
+        dataUrl: `data:${mime};base64,${b64}`
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `receiptFiles/${tx.id}`);
+    } finally {
+      setLoadingReceipt(false);
+    }
+  }
+
   async function handleReceiptUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -619,15 +662,51 @@ export default function App() {
     setStatusMsg(null);
     try {
       const idToken = await u.getIdToken();
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const res = String(reader.result || '');
-          resolve(res.includes(',') ? res.split(',')[1] : res);
-        };
-        reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
-        reader.readAsDataURL(file);
-      });
+      let finalMime = file.type || 'image/jpeg';
+      let base64 = '';
+
+      if (finalMime.startsWith('image/') && file.size > 400000) {
+        // Comprimir imágenes grandes (ej. capturas de iPhone) para guardarlas en la nube y agilizar la IA
+        base64 = await new Promise<string>((resolve, reject) => {
+          const img = new Image();
+          const objectUrl = URL.createObjectURL(file);
+          img.onload = () => {
+            URL.revokeObjectURL(objectUrl);
+            const maxDim = 1400;
+            let w = img.width;
+            let h = img.height;
+            if (w > maxDim || h > maxDim) {
+              const ratio = Math.min(maxDim / w, maxDim / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return reject(new Error('No se pudo procesar la imagen.'));
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+            finalMime = 'image/jpeg';
+            resolve(dataUrl.split(',')[1] || '');
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(objectUrl);
+            reject(new Error('No se pudo leer la imagen.'));
+          };
+          img.src = objectUrl;
+        });
+      } else {
+        base64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || '');
+            resolve(res.includes(',') ? res.split(',')[1] : res);
+          };
+          reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
+          reader.readAsDataURL(file);
+        });
+      }
 
       const resp = await fetch('/api/ingest-receipt', {
         method: 'POST',
@@ -637,7 +716,7 @@ export default function App() {
         },
         body: JSON.stringify({
           imageBase64: base64,
-          mimeType: file.type || 'image/jpeg',
+          mimeType: finalMime,
           defaultAccountId: accounts[0]?.id
         })
       });
@@ -833,6 +912,17 @@ export default function App() {
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [confirmedTxs]);
 
+  const filteredCategories = useMemo(() => {
+    const q = catSearch.trim().toLowerCase();
+    return categories
+      .filter((c) => {
+        if (catFilterType !== 'all' && c.type !== catFilterType) return false;
+        if (q && !c.name.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [categories, catFilterType, catSearch]);
+
   const navItems: Array<{ id: Tab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'dashboard', label: 'Resumen', icon: <LayoutDashboard className="h-5 w-5" /> },
     {
@@ -843,7 +933,7 @@ export default function App() {
     },
     { id: 'transactions', label: 'Movimientos', icon: <ArrowLeftRight className="h-5 w-5" /> },
     { id: 'cards', label: 'Tarjetas', icon: <CreditCard className="h-5 w-5" /> },
-    { id: 'accounts', label: 'Cuentas', icon: <Wallet className="h-5 w-5" /> }
+    { id: 'accounts', label: 'Parametrización', icon: <SlidersHorizontal className="h-5 w-5" /> }
   ];
 
   const isEmbedded = typeof window !== 'undefined' && window.self !== window.top;
@@ -1405,6 +1495,17 @@ export default function App() {
                                 ))}
                             </select>
                           )}
+                          {tx.hasReceipt && (
+                            <button
+                              type="button"
+                              disabled={loadingReceipt}
+                              onClick={() => handleViewReceipt(tx)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-medium flex items-center gap-1"
+                              title="Ver comprobante adjunto"
+                            >
+                              <Eye className="h-3.5 w-3.5" /> Comprobante
+                            </button>
+                          )}
                           <button
                             onClick={() => confirmPendingTx(tx, true)}
                             className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1"
@@ -1542,6 +1643,18 @@ export default function App() {
                           {tx.type === 'income' ? '+' : tx.type === 'expense' ? '-' : ''}
                           {formatMoney(tx.amount, tx.currency)}
                         </span>
+                        {tx.hasReceipt && (
+                          <button
+                            type="button"
+                            disabled={loadingReceipt}
+                            onClick={() => handleViewReceipt(tx)}
+                            className="p-2 rounded-lg text-sky-400 active:bg-slate-800"
+                            aria-label="Ver comprobante"
+                            title="Ver comprobante"
+                          >
+                            <Eye className="h-4 w-4" />
+                          </button>
+                        )}
                         <button
                           onClick={() => handleDeleteTx(tx.id)}
                           className="p-2 rounded-lg text-slate-400 active:bg-slate-800 active:text-rose-400"
@@ -1590,12 +1703,23 @@ export default function App() {
                         <td className="py-3 text-right font-semibold whitespace-nowrap">
                           {formatMoney(tx.amount, tx.currency)}
                         </td>
-                        <td className="py-3 text-right">
+                        <td className="py-3 text-right whitespace-nowrap">
+                          {tx.hasReceipt && (
+                            <button
+                              type="button"
+                              disabled={loadingReceipt}
+                              onClick={() => handleViewReceipt(tx)}
+                              className="p-1.5 text-sky-400 hover:text-sky-300 mr-1"
+                              title="Ver comprobante"
+                            >
+                              <Eye className="h-4 w-4 inline" />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleDeleteTx(tx.id)}
                             className="p-1.5 text-slate-400 hover:text-rose-400"
                           >
-                            <Trash2 className="h-4 w-4" />
+                            <Trash2 className="h-4 w-4 inline" />
                           </button>
                         </td>
                       </tr>
@@ -1659,344 +1783,500 @@ export default function App() {
             </div>
           )}
 
-          {/* CUENTAS Y REGLAS */}
+          {/* PARAMETRIZACIÓN (Submódulos: Cuentas y Categorías) */}
           {activeTab === 'accounts' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <form
-                onSubmit={handleCreateAccount}
-                className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
-              >
-                <h3 className="font-semibold">Nueva cuenta</h3>
-                <input
-                  required
-                  value={accName}
-                  onChange={(e) => setAccName(e.target.value)}
-                  placeholder="Nombre (ej: Mercado Pago, Visa Galicia, Efectivo USD)"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <select
-                    value={accType}
-                    onChange={(e) => setAccType(e.target.value as AccountType)}
-                    className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  >
-                    <option value="wallet">Billetera Virtual</option>
-                    <option value="bank">Banco</option>
-                    <option value="cash">Efectivo</option>
-                    <option value="credit_card">Tarjeta de Crédito</option>
-                  </select>
-                  <select
-                    value={accCurrency}
-                    onChange={(e) => setAccCurrency(e.target.value as CurrencyCode)}
-                    className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  >
-                    <option value="ARS">ARS</option>
-                    <option value="USD">USD</option>
-                  </select>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    value={accInstitution}
-                    onChange={(e) => setAccInstitution(e.target.value)}
-                    placeholder="Entidad (Brubank, Ualá...)"
-                    className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  />
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={accInitial}
-                    onChange={(e) => setAccInitial(e.target.value)}
-                    placeholder="Saldo al inicio"
-                    className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] text-slate-400">
-                    Fecha de corte del saldo inicial (opcional, ej: 01/12/2026)
-                  </label>
-                  <input
-                    type="date"
-                    value={accCutoffDate}
-                    onChange={(e) => setAccCutoffDate(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <input
-                    value={accCbu}
-                    onChange={(e) => setAccCbu(e.target.value)}
-                    placeholder="CBU / CVU (opcional)"
-                    className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  />
-                  <input
-                    value={accAlias}
-                    onChange={(e) => setAccAlias(e.target.value)}
-                    placeholder="Alias (opcional)"
-                    className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                  />
-                </div>
-                {accType === 'credit_card' && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={accClosing}
-                      onChange={(e) => setAccClosing(e.target.value)}
-                      placeholder="Día de cierre"
-                      className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={accDue}
-                      onChange={(e) => setAccDue(e.target.value)}
-                      placeholder="Día de vencimiento"
-                      className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-                    />
-                  </div>
-                )}
+            <div className="space-y-6">
+              {/* Submódulos */}
+              <div className="flex items-center gap-2 p-1 rounded-2xl bg-slate-900 border border-slate-800 w-full sm:w-fit">
                 <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm"
+                  type="button"
+                  onClick={() => setParamSubTab('accounts')}
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    paramSubTab === 'accounts'
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
                 >
-                  Guardar cuenta
+                  <Wallet className="h-4 w-4" />
+                  Cuentas ({accounts.length})
                 </button>
-              </form>
+                <button
+                  type="button"
+                  onClick={() => setParamSubTab('categories')}
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    paramSubTab === 'categories'
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Tag className="h-4 w-4" />
+                  Categorías ({categories.length})
+                </button>
+              </div>
 
-              <div className="space-y-4">
-                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-                  <h3 className="font-semibold mb-3">Tus cuentas ({accounts.length})</h3>
-                  {accounts.length === 0 ? (
-                    <p className="text-xs text-slate-400">Todavía no creaste cuentas.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {accounts.map((acc) => {
-                        const isEditing = editingAccId === acc.id;
-                        return (
-                          <div
-                            key={acc.id}
-                            className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium truncate">{acc.name}</p>
-                                <p className="text-xs text-slate-400">
-                                  {acc.institution || acc.type} · {acc.currency}
-                                  {acc.balanceCutoffDate ? ` · Corte: ${acc.balanceCutoffDate}` : ''}
-                                </p>
-                                <p className="text-xs text-emerald-400/90 mt-0.5">
-                                  Saldo inicial: {formatMoney(acc.initialBalance || 0, acc.currency)}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isEditing) {
-                                      setEditingAccId(null);
-                                    } else {
-                                      setEditingAccId(acc.id);
-                                      setEditAccInitial(String(acc.initialBalance || 0));
-                                      setEditAccCutoff(acc.balanceCutoffDate || '');
-                                    }
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 font-medium"
-                                >
-                                  {isEditing ? 'Cancelar' : 'Saldo / Corte'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteAccount(acc)}
-                                  className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
-                                  title="Eliminar cuenta"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            </div>
-
-                            {isEditing && (
-                              <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  value={editAccInitial}
-                                  onChange={(e) => setEditAccInitial(e.target.value)}
-                                  placeholder="Saldo inicial"
-                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
-                                />
-                                <input
-                                  type="date"
-                                  value={editAccCutoff}
-                                  onChange={(e) => setEditAccCutoff(e.target.value)}
-                                  title="Fecha de corte (ej: 01/12/2026)"
-                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => handleSaveAccountBalance(acc)}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs"
-                                >
-                                  Guardar corte
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="font-semibold">Categorías ({categories.length})</h3>
-                    {categories.length === 0 && (
-                      <button
-                        onClick={seedStarterCategories}
-                        disabled={busy}
-                        className="text-xs px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 font-medium"
-                      >
-                        Cargar categorías base
-                      </button>
-                    )}
-                  </div>
-
-                  <form onSubmit={handleCreateCategory} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              {/* SUBMÓDULO 1: CUENTAS */}
+              {paramSubTab === 'accounts' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                  <form
+                    onSubmit={handleCreateAccount}
+                    className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
+                  >
+                    <h3 className="font-semibold">Nueva cuenta</h3>
                     <input
-                      value={newCatName}
-                      onChange={(e) => setNewCatName(e.target.value)}
-                      placeholder="Nueva categoría (ej: Gimnasio)"
-                      className="sm:col-span-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                      required
+                      value={accName}
+                      onChange={(e) => setAccName(e.target.value)}
+                      placeholder="Nombre (ej: Mercado Pago, Visa Galicia, Efectivo USD)"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
                     />
-                    <select
-                      value={newCatType}
-                      onChange={(e) => setNewCatType(e.target.value as 'expense' | 'income')}
-                      className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
-                    >
-                      <option value="expense">Gasto</option>
-                      <option value="income">Ingreso</option>
-                    </select>
+                    <div className="grid grid-cols-2 gap-3">
+                      <select
+                        value={accType}
+                        onChange={(e) => setAccType(e.target.value as AccountType)}
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      >
+                        <option value="wallet">Billetera Virtual</option>
+                        <option value="bank">Banco</option>
+                        <option value="cash">Efectivo</option>
+                        <option value="credit_card">Tarjeta de Crédito</option>
+                      </select>
+                      <select
+                        value={accCurrency}
+                        onChange={(e) => setAccCurrency(e.target.value as CurrencyCode)}
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      >
+                        <option value="ARS">ARS</option>
+                        <option value="USD">USD</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <input
+                        value={accInstitution}
+                        onChange={(e) => setAccInstitution(e.target.value)}
+                        placeholder="Entidad (Brubank, Ualá...)"
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={accInitial}
+                        onChange={(e) => setAccInitial(e.target.value)}
+                        placeholder="Saldo al inicio"
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] text-slate-400">
+                        Fecha de corte del saldo inicial (opcional, ej: 01/12/2026)
+                      </label>
+                      <input
+                        type="date"
+                        value={accCutoffDate}
+                        onChange={(e) => setAccCutoffDate(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <input
+                        value={accCbu}
+                        onChange={(e) => setAccCbu(e.target.value)}
+                        placeholder="CBU / CVU (opcional)"
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      />
+                      <input
+                        value={accAlias}
+                        onChange={(e) => setAccAlias(e.target.value)}
+                        placeholder="Alias (opcional)"
+                        className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      />
+                    </div>
+                    {accType === 'credit_card' && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={accClosing}
+                          onChange={(e) => setAccClosing(e.target.value)}
+                          placeholder="Día de cierre"
+                          className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={31}
+                          value={accDue}
+                          onChange={(e) => setAccDue(e.target.value)}
+                          placeholder="Día de vencimiento"
+                          className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                        />
+                      </div>
+                    )}
                     <button
                       type="submit"
-                      disabled={busy || !newCatName.trim()}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
+                      disabled={busy}
+                      className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm"
                     >
-                      Agregar
+                      Guardar cuenta
                     </button>
                   </form>
 
-                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                    {categories.map((c) => {
-                      const isEditing = editingCatId === c.id;
-                      return (
-                        <div
-                          key={c.id}
-                          className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col gap-2"
-                        >
-                          {isEditing ? (
-                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-                              <input
-                                value={editCatName}
-                                onChange={(e) => setEditCatName(e.target.value)}
-                                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
-                              />
-                              <select
-                                value={editCatType}
-                                onChange={(e) => setEditCatType(e.target.value as 'expense' | 'income')}
-                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
-                              >
-                                <option value="expense">Gasto</option>
-                                <option value="income">Ingreso</option>
-                              </select>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => handleUpdateCategory(c.id)}
-                                  className="flex-1 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs"
-                                >
-                                  Guardar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingCatId(null)}
-                                  className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
-                                >
-                                  ✕
-                                </button>
+                  <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                    <h3 className="font-semibold mb-3">Tus cuentas ({accounts.length})</h3>
+                    {accounts.length === 0 ? (
+                      <p className="text-xs text-slate-400">Todavía no creaste cuentas.</p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {accounts.map((acc) => {
+                          const isEditing = editingAccId === acc.id;
+                          return (
+                            <div
+                              key={acc.id}
+                              className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium truncate">{acc.name}</p>
+                                  <p className="text-xs text-slate-400">
+                                    {acc.institution || acc.type} · {acc.currency}
+                                    {acc.balanceCutoffDate ? ` · Corte: ${acc.balanceCutoffDate}` : ''}
+                                  </p>
+                                  <p className="text-xs text-emerald-400/90 mt-0.5">
+                                    Saldo inicial: {formatMoney(acc.initialBalance || 0, acc.currency)}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditing) {
+                                        setEditingAccId(null);
+                                      } else {
+                                        setEditingAccId(acc.id);
+                                        setEditAccInitial(String(acc.initialBalance || 0));
+                                        setEditAccCutoff(acc.balanceCutoffDate || '');
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 font-medium"
+                                  >
+                                    {isEditing ? 'Cancelar' : 'Saldo / Corte'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteAccount(acc)}
+                                    className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                                    title="Eliminar cuenta"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </button>
+                                </div>
                               </div>
+
+                              {isEditing && (
+                                <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={editAccInitial}
+                                    onChange={(e) => setEditAccInitial(e.target.value)}
+                                    placeholder="Saldo inicial"
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                                  />
+                                  <input
+                                    type="date"
+                                    value={editAccCutoff}
+                                    onChange={(e) => setEditAccCutoff(e.target.value)}
+                                    title="Fecha de corte (ej: 01/12/2026)"
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleSaveAccountBalance(acc)}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs"
+                                  >
+                                    Guardar corte
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                          ) : (
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                                    c.type === 'income'
-                                      ? 'bg-emerald-500/15 text-emerald-300'
-                                      : 'bg-rose-500/15 text-rose-300'
-                                  }`}
-                                >
-                                  {c.type === 'income' ? 'Ingreso' : 'Gasto'}
-                                </span>
-                                <span className="text-xs font-medium text-slate-200 truncate">{c.name}</span>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingCatId(c.id);
-                                    setEditCatName(c.name);
-                                    setEditCatType(c.type);
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
-                                >
-                                  Editar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCategory(c)}
-                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
-                                  title="Eliminar categoría"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
+              )}
 
-                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-                  <h3 className="font-semibold mb-3">Reglas aprendidas ({rules.length})</h3>
-                  {rules.length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      Al confirmar un borrador con "Confirmar + Regla", Bilanx recordará la categoría para futuros movimientos.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {rules.map((r) => (
-                        <div
-                          key={r.id}
-                          className="text-xs p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between"
-                        >
-                          <span>
-                            Si contiene <strong>"{r.pattern}"</strong> →{' '}
-                            {categories.find((c) => c.id === r.categoryId)?.name || 'Categoría'}
-                          </span>
+              {/* SUBMÓDULO 2: CATEGORÍAS */}
+              {paramSubTab === 'categories' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  {/* Nueva categoría */}
+                  <div className="lg:col-span-5 space-y-4">
+                    <form
+                      onSubmit={handleCreateCategory}
+                      className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <h3 className="font-semibold">Nueva categoría</h3>
+                          <p className="text-xs text-slate-400 mt-0.5">
+                            Organizá tus ingresos y gastos a medida.
+                          </p>
                         </div>
-                      ))}
+                        {categories.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={seedStarterCategories}
+                            disabled={busy}
+                            className="text-xs px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 font-medium"
+                          >
+                            Cargar base
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs text-slate-400">Nombre / Descripción</label>
+                        <input
+                          required
+                          value={newCatName}
+                          onChange={(e) => setNewCatName(e.target.value)}
+                          placeholder="Ej: Supermercado, Gimnasio, Sueldo..."
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs text-slate-400">Tipo</label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setNewCatType('expense')}
+                            className={`py-2 rounded-xl text-xs font-semibold border transition ${
+                              newCatType === 'expense'
+                                ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Gasto
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNewCatType('income')}
+                            className={`py-2 rounded-xl text-xs font-semibold border transition ${
+                              newCatType === 'income'
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Ingreso
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs text-slate-400">Color identificatorio</label>
+                        <div className="flex flex-wrap gap-2">
+                          {[
+                            '#10b981',
+                            '#f59e0b',
+                            '#f97316',
+                            '#ef4444',
+                            '#ec4899',
+                            '#8b5cf6',
+                            '#6366f1',
+                            '#3b82f6',
+                            '#14b8a6',
+                            '#64748b'
+                          ].map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => setNewCatColor(hex)}
+                              className={`h-7 w-7 rounded-full transition ${
+                                newCatColor === hex
+                                  ? 'ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-110'
+                                  : 'opacity-80 hover:opacity-100'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                              aria-label={`Color ${hex}`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={busy || !newCatName.trim()}
+                        className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm disabled:opacity-50"
+                      >
+                        Crear categoría
+                      </button>
+                    </form>
+
+                    {/* Reglas aprendidas */}
+                    <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                      <h3 className="font-semibold mb-2">Reglas aprendidas ({rules.length})</h3>
+                      {rules.length === 0 ? (
+                        <p className="text-xs text-slate-400">
+                          Al confirmar un borrador con &quot;Confirmar + Regla&quot;, Bilanx recordará la categoría para futuros movimientos.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                          {rules.map((r) => (
+                            <div
+                              key={r.id}
+                              className="text-xs p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between"
+                            >
+                              <span className="truncate">
+                                Si contiene <strong>&quot;{r.pattern}&quot;</strong> →{' '}
+                                {categories.find((c) => c.id === r.categoryId)?.name || 'Categoría'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
+                  </div>
+
+                  {/* Tus categorías con filtros */}
+                  <div className="lg:col-span-7 p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h3 className="font-semibold">
+                          Tus categorías ({filteredCategories.length} de {categories.length})
+                        </h3>
+                        <p className="text-xs text-slate-400">Filtrá por tipo o buscá por descripción.</p>
+                      </div>
+                      <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+                        {(
+                          [
+                            { id: 'all', label: 'Todas' },
+                            { id: 'expense', label: 'Gastos' },
+                            { id: 'income', label: 'Ingresos' }
+                          ] as const
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setCatFilterType(f.id)}
+                            className={`px-3 py-1 rounded-lg text-xs font-medium transition ${
+                              catFilterType === f.id
+                                ? 'bg-slate-800 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <input
+                      value={catSearch}
+                      onChange={(e) => setCatSearch(e.target.value)}
+                      placeholder="Buscar categoría por descripción..."
+                      className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                    />
+
+                    {filteredCategories.length === 0 ? (
+                      <p className="text-sm text-slate-400 py-8 text-center">
+                        No hay categorías que coincidan con el filtro.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-[520px] overflow-y-auto pr-1">
+                        {filteredCategories.map((c) => {
+                          const isEditing = editingCatId === c.id;
+                          return (
+                            <div
+                              key={c.id}
+                              className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 hover:border-slate-700 transition"
+                            >
+                              {isEditing ? (
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                                  <input
+                                    value={editCatName}
+                                    onChange={(e) => setEditCatName(e.target.value)}
+                                    className="sm:col-span-6 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                                  />
+                                  <select
+                                    value={editCatType}
+                                    onChange={(e) => setEditCatType(e.target.value as 'expense' | 'income')}
+                                    className="sm:col-span-3 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                                  >
+                                    <option value="expense">Gasto</option>
+                                    <option value="income">Ingreso</option>
+                                  </select>
+                                  <div className="sm:col-span-3 flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => handleUpdateCategory(c.id)}
+                                      className="flex-1 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs"
+                                    >
+                                      Guardar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingCatId(null)}
+                                      className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <span
+                                      className="h-3 w-3 rounded-full shrink-0"
+                                      style={{ backgroundColor: c.color || '#64748b' }}
+                                    />
+                                    <span className="text-sm font-medium text-slate-100 truncate">
+                                      {c.name}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] px-2 py-0.5 rounded-full font-semibold shrink-0 ${
+                                        c.type === 'income'
+                                          ? 'bg-emerald-500/15 text-emerald-300'
+                                          : 'bg-rose-500/15 text-rose-300'
+                                      }`}
+                                    >
+                                      {c.type === 'income' ? 'Ingreso' : 'Gasto'}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingCatId(c.id);
+                                        setEditCatName(c.name);
+                                        setEditCatType(c.type);
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                                    >
+                                      Editar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteCategory(c)}
+                                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                                      title="Eliminar categoría"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </div>
@@ -2175,6 +2455,54 @@ export default function App() {
               Guardar movimiento
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Modal visor de comprobante (imagen o PDF, accesible desde cualquier dispositivo) */}
+      {receiptModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setReceiptModal(null)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
+              <h3 className="font-semibold text-sm truncate">{receiptModal.title}</h3>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={receiptModal.dataUrl}
+                  download={`comprobante-bilanx.${receiptModal.mimeType.includes('pdf') ? 'pdf' : 'jpg'}`}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 font-medium"
+                >
+                  Descargar
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setReceiptModal(null)}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-slate-950">
+              {receiptModal.mimeType.includes('pdf') ? (
+                <iframe
+                  src={receiptModal.dataUrl}
+                  title={receiptModal.title}
+                  className="w-full h-[70dvh] rounded-lg bg-white"
+                />
+              ) : (
+                <img
+                  src={receiptModal.dataUrl}
+                  alt={receiptModal.title}
+                  className="max-w-full max-h-[75dvh] rounded-xl object-contain"
+                />
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

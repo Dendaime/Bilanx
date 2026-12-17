@@ -79,6 +79,7 @@ export interface Transaction {
   operationNumber?: string;
   counterpartyCbuCvu?: string;
   counterpartyAlias?: string;
+  hasReceipt?: boolean;
   createdAt: string;
 }
 
