@@ -137,7 +137,8 @@ export default async function handler(req, res) {
         const docId = buildIdempotencyId('mp', uid, String(p.id));
         const ref = adminDb.collection('transactions').doc(docId);
         const snap = await ref.get();
-        if (snap.exists) {
+        const existingData = snap.exists ? snap.data() : null;
+        if (existingData && existingData.status === 'confirmed') {
           skipped += 1;
           continue;
         }
@@ -147,13 +148,13 @@ export default async function handler(req, res) {
         const txType = isIncome ? 'income' : 'expense';
 
         const methodLabels = {
-          account_money: 'Dinero en cuenta',
+          account_money: 'Dinero disponible',
           debit_card: 'Tarjeta de débito',
           credit_card: 'Tarjeta de crédito',
           bank_transfer: 'Transferencia',
           ticket: 'Efectivo'
         };
-        const methodLabel = methodLabels[p.payment_type_id] || methodLabels[p.payment_method_id] || p.payment_method_id || '';
+        const methodLabel = methodLabels[p.payment_type_id] || methodLabels[p.payment_method_id] || '';
 
         const itemTitle = p.additional_info?.items?.[0]?.title;
         const poi = p.point_of_interaction || {};
@@ -166,19 +167,33 @@ export default async function handler(req, res) {
           ? p.description
           : '';
         const primaryLabel =
+          counterpartyName ||
           itemTitle ||
           rawDesc ||
           p.statement_descriptor ||
-          counterpartyName ||
-          (p.operation_type === 'recurring_payment' ? 'Suscripción / Débito automático' : p.description || 'Movimiento Mercado Pago');
+          (p.operation_type === 'recurring_payment' ? 'Suscripción / Débito automático' : 'Movimiento Mercado Pago');
 
         const descParts = [
           primaryLabel,
-          counterpartyName && counterpartyName !== primaryLabel ? counterpartyName : '',
+          rawDesc && rawDesc !== primaryLabel ? rawDesc : '',
           methodLabel ? `(${methodLabel})` : ''
         ].filter(Boolean);
         const desc = String(descParts.join(' · ')).slice(0, 200);
-        const categoryId = await matchCategoryByRules(uid, desc, txType);
+        const categoryId = existingData?.categoryId || (await matchCategoryByRules(uid, desc, txType));
+
+        if (existingData) {
+          await ref.set(
+            {
+              type: txType,
+              description: desc,
+              merchant: String(counterpartyName || p.statement_descriptor || primaryLabel || '').slice(0, 120),
+              ...(categoryId ? { categoryId } : {})
+            },
+            { merge: true }
+          );
+          skipped += 1;
+          continue;
+        }
 
         await ref.set({
           ownerId: uid,

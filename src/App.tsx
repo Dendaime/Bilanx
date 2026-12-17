@@ -44,6 +44,9 @@ import {
   computeStatementMonth,
   DEFAULT_CATEGORIES,
   formatMoney,
+  formatTxSource,
+  formatTxStatus,
+  formatTxType,
   matchLearnedRule,
   parseStatementFile
 } from './lib/finance';
@@ -1124,10 +1127,20 @@ export default function App() {
                         <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                              {tx.source}
+                              {formatTxSource(tx.source)}
                             </span>
                             <span className="text-xs text-slate-400">{tx.occurredAt.slice(0, 10)}</span>
-                            <span className="text-xs uppercase font-semibold text-sky-400">{tx.type}</span>
+                            <span
+                              className={`text-xs font-semibold ${
+                                tx.type === 'income'
+                                  ? 'text-emerald-400'
+                                  : tx.type === 'transfer'
+                                    ? 'text-sky-400'
+                                    : 'text-rose-400'
+                              }`}
+                            >
+                              {formatTxType(tx.type)}
+                            </span>
                           </div>
                           <p className="font-medium text-sm">{tx.description}</p>
                           <p className="text-lg font-bold text-slate-100">
@@ -1269,11 +1282,11 @@ export default function App() {
                                 : 'bg-amber-500/15 text-amber-300'
                             }`}
                           >
-                            {tx.status}
+                            {formatTxStatus(tx.status)}
                           </span>
                         </div>
                         <p className="text-sm font-medium text-slate-100 truncate">{tx.description}</p>
-                        <p className="text-xs text-slate-500 capitalize">{tx.type}</p>
+                        <p className="text-xs text-slate-500">{formatTxType(tx.type)}</p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
@@ -1321,7 +1334,7 @@ export default function App() {
                           {tx.occurredAt.slice(0, 10)}
                         </td>
                         <td className="py-3 pr-4 font-medium">{tx.description}</td>
-                        <td className="py-3 pr-4 capitalize text-slate-300">{tx.type}</td>
+                        <td className="py-3 pr-4 text-slate-300">{formatTxType(tx.type)}</td>
                         <td className="py-3 pr-4">
                           <span
                             className={`text-xs px-2 py-0.5 rounded-full ${
@@ -1330,7 +1343,7 @@ export default function App() {
                                 : 'bg-amber-500/15 text-amber-300'
                             }`}
                           >
-                            {tx.status}
+                            {formatTxStatus(tx.status)}
                           </span>
                         </td>
                         <td className="py-3 text-right font-semibold whitespace-nowrap">

@@ -10,6 +10,31 @@ export function formatMoney(amount: number, currency: CurrencyCode): string {
   }).format(amount);
 }
 
+export function formatTxType(type: Transaction['type']): string {
+  if (type === 'income') return 'Ingreso';
+  if (type === 'transfer') return 'Transferencia';
+  return 'Gasto';
+}
+
+export function formatTxStatus(status: Transaction['status']): string {
+  return status === 'confirmed' ? 'Confirmado' : 'Pendiente';
+}
+
+export function formatTxSource(source: Transaction['source']): string {
+  switch (source) {
+    case 'mercadopago':
+      return 'Mercado Pago';
+    case 'receipt_ai':
+      return 'Comprobante IA';
+    case 'import_file':
+      return 'Resumen';
+    case 'installment_auto':
+      return 'Cuotas';
+    default:
+      return 'Manual';
+  }
+}
+
 export function computeAccountBalance(account: Account, transactions: Transaction[]): number {
   let balance = account.initialBalance || 0;
   for (const tx of transactions) {
