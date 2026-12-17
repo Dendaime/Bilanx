@@ -110,6 +110,13 @@ export default function App() {
   const [editAccInitial, setEditAccInitial] = useState('0');
   const [editAccCutoff, setEditAccCutoff] = useState('');
 
+  // Category CRUD state
+  const [newCatName, setNewCatName] = useState('');
+  const [newCatType, setNewCatType] = useState<'expense' | 'income'>('expense');
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatType, setEditCatType] = useState<'expense' | 'income'>('expense');
+
   // Mercado Pago sync state
   const [mpToken, setMpToken] = useState('');
   const [mpAccountId, setMpAccountId] = useState('');
@@ -543,6 +550,60 @@ export default function App() {
       setStatusMsg(`Saldo inicial y fecha de corte actualizados en "${acc.name}".`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `accounts/${acc.id}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
+    const u = await ensureSignedIn();
+    const name = newCatName.trim();
+    if (!u || !name) return;
+    setBusy(true);
+    try {
+      await addDoc(collection(db, 'categories'), {
+        ownerId: u.uid,
+        name: name.slice(0, 60),
+        type: newCatType,
+        color: newCatType === 'income' ? '#10b981' : '#f59e0b',
+        createdAt: new Date().toISOString()
+      });
+      setNewCatName('');
+      setStatusMsg(`Categoría "${name}" creada.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'categories');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateCategory(catId: string) {
+    const name = editCatName.trim();
+    if (!name) return;
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'categories', catId), {
+        name: name.slice(0, 60),
+        type: editCatType
+      });
+      setEditingCatId(null);
+      setStatusMsg('Categoría actualizada.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `categories/${catId}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteCategory(cat: Category) {
+    if (!window.confirm(`¿Eliminar la categoría "${cat.name}"?`)) return;
+    setBusy(true);
+    try {
+      await deleteDoc(doc(db, 'categories', cat.id));
+      setStatusMsg(`Categoría "${cat.name}" eliminada.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `categories/${cat.id}`);
     } finally {
       setBusy(false);
     }
@@ -1791,8 +1852,8 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-                  <div className="flex items-center justify-between mb-3">
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between">
                     <h3 className="font-semibold">Categorías ({categories.length})</h3>
                     {categories.length === 0 && (
                       <button
@@ -1804,15 +1865,112 @@ export default function App() {
                       </button>
                     )}
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {categories.map((c) => (
-                      <span
-                        key={c.id}
-                        className="text-xs px-2.5 py-1 rounded-full bg-slate-950 border border-slate-800 text-slate-300"
-                      >
-                        {c.name} ({c.type === 'income' ? '+' : '-'})
-                      </span>
-                    ))}
+
+                  <form onSubmit={handleCreateCategory} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <input
+                      value={newCatName}
+                      onChange={(e) => setNewCatName(e.target.value)}
+                      placeholder="Nueva categoría (ej: Gimnasio)"
+                      className="sm:col-span-2 px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                    />
+                    <select
+                      value={newCatType}
+                      onChange={(e) => setNewCatType(e.target.value as 'expense' | 'income')}
+                      className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                    >
+                      <option value="expense">Gasto</option>
+                      <option value="income">Ingreso</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busy || !newCatName.trim()}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
+                    >
+                      Agregar
+                    </button>
+                  </form>
+
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {categories.map((c) => {
+                      const isEditing = editingCatId === c.id;
+                      return (
+                        <div
+                          key={c.id}
+                          className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col gap-2"
+                        >
+                          {isEditing ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                              <input
+                                value={editCatName}
+                                onChange={(e) => setEditCatName(e.target.value)}
+                                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                              />
+                              <select
+                                value={editCatType}
+                                onChange={(e) => setEditCatType(e.target.value as 'expense' | 'income')}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                              >
+                                <option value="expense">Gasto</option>
+                                <option value="income">Ingreso</option>
+                              </select>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleUpdateCategory(c.id)}
+                                  className="flex-1 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-semibold text-xs"
+                                >
+                                  Guardar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCatId(null)}
+                                  className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                                    c.type === 'income'
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-rose-500/15 text-rose-300'
+                                  }`}
+                                >
+                                  {c.type === 'income' ? 'Ingreso' : 'Gasto'}
+                                </span>
+                                <span className="text-xs font-medium text-slate-200 truncate">{c.name}</span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCatId(c.id);
+                                    setEditCatName(c.name);
+                                    setEditCatType(c.type);
+                                  }}
+                                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
+                                >
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCategory(c)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                                  title="Eliminar categoría"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 
