@@ -77,6 +77,7 @@ export default async function handler(req, res) {
 
     const cbu = String(extracted.counterpartyCbuCvu || '').replace(/\D/g, '');
     const alias = normalizeStr(extracted.counterpartyAlias);
+    const inst = normalizeStr(extracted.institution);
 
     const matchedDest = accounts.find(
       (a) =>
@@ -84,8 +85,21 @@ export default async function handler(req, res) {
         (alias && normalizeStr(a.alias) === alias)
     );
 
+    const matchedOriginByInst = inst
+      ? accounts.find((a) => {
+          if (a.id === matchedDest?.id) return false;
+          const aName = normalizeStr(a.name);
+          const aInst = normalizeStr(a.institution);
+          return (
+            (aInst && (inst.includes(aInst) || aInst.includes(inst))) ||
+            (aName && (inst.includes(aName) || aName.includes(inst)))
+          );
+        })
+      : null;
+
     const originAccount =
-      accounts.find((a) => a.id === defaultAccountId) ||
+      matchedOriginByInst ||
+      accounts.find((a) => a.id === defaultAccountId && a.id !== matchedDest?.id) ||
       accounts.find((a) => a.id !== matchedDest?.id) ||
       accounts[0];
 

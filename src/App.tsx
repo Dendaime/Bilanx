@@ -308,11 +308,20 @@ export default function App() {
     const u = await ensureSignedIn();
     if (!u) return;
     const amount = Math.abs(Number(txAmount));
-    if (!amount || !txAccountId || !txDesc.trim()) return;
+    if (!amount || !txAccountId) return;
+    if (txType !== 'transfer' && !txDesc.trim()) return;
     if (txType === 'transfer' && (!txDestAccountId || txDestAccountId === txAccountId)) {
       setStatusMsg('Elegí una cuenta destino distinta para la transferencia.');
       return;
     }
+
+    const originAcc = accounts.find((a) => a.id === txAccountId);
+    const destAcc = accounts.find((a) => a.id === txDestAccountId);
+    const finalDesc =
+      txDesc.trim() ||
+      (txType === 'transfer'
+        ? `Transferencia ${originAcc?.name || 'Origen'} → ${destAcc?.name || 'Destino'}`
+        : '');
 
     setBusy(true);
     try {
@@ -383,7 +392,7 @@ export default function App() {
           ...(rate ? { exchangeRate: rate } : {}),
           occurredAt,
           ...(statementMonth ? { statementMonth } : {}),
-          description: txDesc.trim(),
+          description: finalDesc,
           merchant: txMerchant.trim(),
           source: 'manual',
           createdAt: now
@@ -433,6 +442,14 @@ export default function App() {
   async function updatePendingCategory(txId: string, categoryId: string) {
     try {
       await updateDoc(doc(db, 'transactions', txId), { categoryId });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
+    }
+  }
+
+  async function updatePendingAccount(txId: string, accountId: string) {
+    try {
+      await updateDoc(doc(db, 'transactions', txId), { accountId });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
     }
@@ -857,7 +874,21 @@ export default function App() {
               </button>
             )}
             <button
-              onClick={() => setShowTxModal(true)}
+              onClick={() => {
+                setTxType('transfer');
+                setShowTxModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 font-semibold text-xs md:text-sm transition"
+              title="Transferencia rápida entre cuentas propias"
+            >
+              <ArrowLeftRight className="h-4 w-4" />
+              <span className="hidden sm:inline">Transferir</span>
+            </button>
+            <button
+              onClick={() => {
+                setTxType('expense');
+                setShowTxModal(true);
+              }}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition"
             >
               <Plus className="h-4 w-4" />
@@ -1285,6 +1316,18 @@ export default function App() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={tx.accountId}
+                            onChange={(e) => updatePendingAccount(tx.id, e.target.value)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                            title="Cuenta asignada"
+                          >
+                            {accounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name}
+                              </option>
+                            ))}
+                          </select>
                           {tx.type !== 'transfer' && (
                             <select
                               value={tx.categoryId || ''}
@@ -1943,10 +1986,14 @@ export default function App() {
             </div>
 
             <input
-              required
+              required={txType !== 'transfer'}
               value={txDesc}
               onChange={(e) => setTxDesc(e.target.value)}
-              placeholder="Descripción (ej: Supermercado, Pago resumen Visa)"
+              placeholder={
+                txType === 'transfer'
+                  ? 'Descripción (opcional, se completa sola)'
+                  : 'Descripción (ej: Supermercado, Pago resumen Visa)'
+              }
               className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
             />
 
