@@ -714,14 +714,16 @@ export default function App() {
 
       const gen = await callApi({ action: 'generate' });
       let readyFileName: string | null = null;
+      const maxAttempts = 75; // Hasta 5 minutos (75 x 4s)
 
-      for (let attempt = 1; attempt <= 20; attempt++) {
-        const pct = Math.min(82, 20 + attempt * 3);
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        const elapsedSec = attempt * 4;
+        const pct = Math.min(85, 18 + Math.round((attempt / maxAttempts) * 67));
         setReportProgress({
           percent: pct,
-          label: `Esperando archivo de Mercado Pago (${attempt}/20)...`
+          label: `Generando reporte en Mercado Pago (${elapsedSec}s)...`
         });
-        await new Promise((r) => setTimeout(r, 3000));
+        await new Promise((r) => setTimeout(r, 4000));
         const chk = await callApi({
           action: 'check',
           previousFiles: gen.previousFiles,
@@ -735,55 +737,20 @@ export default function App() {
 
       if (!readyFileName) {
         throw new Error(
-          'Mercado Pago sigue generando el archivo en segundo plano (puede tardar 1-3 min). Tocá "Importar último reporte" en un minuto.'
+          'Mercado Pago no terminó de generar el archivo tras 5 minutos. Probá con un rango más chico o verificá que tu cuenta tenga reportes habilitados en Mercado Pago.'
         );
       }
 
-      setReportProgress({ percent: 90, label: 'Importando transferencias y movimientos...' });
+      setReportProgress({ percent: 92, label: 'Descargando e importando movimientos...' });
       const imp = await callApi({ action: 'import', fileName: readyFileName });
-      setReportProgress({ percent: 100, label: '¡Reporte completado!' });
+      setReportProgress({ percent: 100, label: '¡Importación completada!' });
       setStatusMsg(
         `Reporte completo (${imp.fileName}): ${imp.created} movimientos nuevos, ${imp.skipped} ya existentes.`
       );
-      setTimeout(() => setReportProgress(null), 3500);
+      setTimeout(() => setReportProgress(null), 4000);
     } catch (err) {
       setReportProgress(null);
       setStatusMsg(err instanceof Error ? err.message : 'Error con reporte completo.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleImportLatestMpReport() {
-    const u = await ensureSignedIn();
-    if (!u) return;
-    setBusy(true);
-    setStatusMsg(null);
-    setReportProgress({ percent: 70, label: 'Descargando último reporte disponible...' });
-    try {
-      const idToken = await u.getIdToken();
-      const resp = await fetch('/api/mercadopago/release-report', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`
-        },
-        body: JSON.stringify({
-          action: 'import',
-          accessToken: mpToken || undefined,
-          accountId: mpAccountId || accounts[0]?.id
-        })
-      });
-      const json = await resp.json();
-      if (!resp.ok) throw new Error(json.error || 'No se pudo importar el último reporte.');
-      setReportProgress({ percent: 100, label: '¡Reporte importado!' });
-      setStatusMsg(
-        `Reporte (${json.fileName}): ${json.created} movimientos nuevos, ${json.skipped} ya existentes.`
-      );
-      setTimeout(() => setReportProgress(null), 3500);
-    } catch (err) {
-      setReportProgress(null);
-      setStatusMsg(err instanceof Error ? err.message : 'Error importando último reporte.');
     } finally {
       setBusy(false);
     }
@@ -1281,14 +1248,6 @@ export default function App() {
                       title="Incluye transferencias CBU/CVU y rendimientos"
                     >
                       {reportProgress ? 'Procesando reporte...' : 'Traer reporte completo (CBU/CVU)'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleImportLatestMpReport}
-                      className="w-full text-[11px] text-slate-400 hover:text-emerald-300 underline disabled:opacity-50"
-                    >
-                      Importar último reporte ya generado
                     </button>
                     {reportProgress && (
                       <div className="space-y-1">
