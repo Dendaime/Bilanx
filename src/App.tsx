@@ -734,7 +734,9 @@ export default function App() {
       }
 
       if (!readyFileName) {
-        throw new Error('Mercado Pago está demorando más de lo normal. Intentá nuevamente en un minuto.');
+        throw new Error(
+          'Mercado Pago sigue generando el archivo en segundo plano (puede tardar 1-3 min). Tocá "Importar último reporte" en un minuto.'
+        );
       }
 
       setReportProgress({ percent: 90, label: 'Importando transferencias y movimientos...' });
@@ -747,6 +749,41 @@ export default function App() {
     } catch (err) {
       setReportProgress(null);
       setStatusMsg(err instanceof Error ? err.message : 'Error con reporte completo.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleImportLatestMpReport() {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    setBusy(true);
+    setStatusMsg(null);
+    setReportProgress({ percent: 70, label: 'Descargando último reporte disponible...' });
+    try {
+      const idToken = await u.getIdToken();
+      const resp = await fetch('/api/mercadopago/release-report', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          action: 'import',
+          accessToken: mpToken || undefined,
+          accountId: mpAccountId || accounts[0]?.id
+        })
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'No se pudo importar el último reporte.');
+      setReportProgress({ percent: 100, label: '¡Reporte importado!' });
+      setStatusMsg(
+        `Reporte (${json.fileName}): ${json.created} movimientos nuevos, ${json.skipped} ya existentes.`
+      );
+      setTimeout(() => setReportProgress(null), 3500);
+    } catch (err) {
+      setReportProgress(null);
+      setStatusMsg(err instanceof Error ? err.message : 'Error importando último reporte.');
     } finally {
       setBusy(false);
     }
@@ -1244,6 +1281,14 @@ export default function App() {
                       title="Incluye transferencias CBU/CVU y rendimientos"
                     >
                       {reportProgress ? 'Procesando reporte...' : 'Traer reporte completo (CBU/CVU)'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleImportLatestMpReport}
+                      className="w-full text-[11px] text-slate-400 hover:text-emerald-300 underline disabled:opacity-50"
+                    >
+                      Importar último reporte ya generado
                     </button>
                     {reportProgress && (
                       <div className="space-y-1">
