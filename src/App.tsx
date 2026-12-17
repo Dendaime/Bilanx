@@ -78,6 +78,7 @@ export default function App() {
   const [showTxModal, setShowTxModal] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
 
   // Form states for new transaction
   const [txType, setTxType] = useState<TransactionType>('expense');
@@ -432,9 +433,67 @@ export default function App() {
   async function handleDeleteTx(txId: string) {
     try {
       await deleteDoc(doc(db, 'transactions', txId));
+      setSelectedPendingIds((prev) => prev.filter((id) => id !== txId));
       setStatusMsg('Movimiento eliminado.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `transactions/${txId}`);
+    }
+  }
+
+  function toggleSelectPending(txId: string) {
+    setSelectedPendingIds((prev) =>
+      prev.includes(txId) ? prev.filter((id) => id !== txId) : [...prev, txId]
+    );
+  }
+
+  function toggleSelectAllPending() {
+    if (selectedPendingIds.length === pendingTxs.length) {
+      setSelectedPendingIds([]);
+    } else {
+      setSelectedPendingIds(pendingTxs.map((t) => t.id));
+    }
+  }
+
+  async function handleBulkConfirmPending() {
+    if (selectedPendingIds.length === 0) return;
+    setBusy(true);
+    try {
+      const ids = [...selectedPendingIds];
+      for (let i = 0; i < ids.length; i += 400) {
+        const batch = writeBatch(db);
+        ids.slice(i, i + 400).forEach((id) => {
+          batch.update(doc(db, 'transactions', id), { status: 'confirmed' });
+        });
+        await batch.commit();
+      }
+      setSelectedPendingIds([]);
+      setStatusMsg(`Se confirmaron ${ids.length} movimientos.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'transactions');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBulkDeletePending() {
+    if (selectedPendingIds.length === 0) return;
+    if (!window.confirm(`¿Eliminar ${selectedPendingIds.length} borradores seleccionados?`)) return;
+    setBusy(true);
+    try {
+      const ids = [...selectedPendingIds];
+      for (let i = 0; i < ids.length; i += 400) {
+        const batch = writeBatch(db);
+        ids.slice(i, i + 400).forEach((id) => {
+          batch.delete(doc(db, 'transactions', id));
+        });
+        await batch.commit();
+      }
+      setSelectedPendingIds([]);
+      setStatusMsg(`Se eliminaron ${ids.length} borradores.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'transactions');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1164,22 +1223,71 @@ export default function App() {
                 </form>
               </div>
 
-              <section className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-                <h3 className="font-semibold mb-4">
-                  Borradores pendientes de aprobación ({pendingTxs.length})
-                </h3>
+              <section className="p-4 md:p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    {pendingTxs.length > 0 && (
+                      <input
+                        type="checkbox"
+                        checked={
+                          pendingTxs.length > 0 && selectedPendingIds.length === pendingTxs.length
+                        }
+                        onChange={toggleSelectAllPending}
+                        className="h-4 w-4 accent-emerald-500 rounded cursor-pointer"
+                        aria-label="Seleccionar todos"
+                      />
+                    )}
+                    <h3 className="font-semibold">
+                      Borradores pendientes de aprobación ({pendingTxs.length})
+                    </h3>
+                  </div>
+
+                  {selectedPendingIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleBulkConfirmPending}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1"
+                      >
+                        <Check className="h-3.5 w-3.5" /> Confirmar ({selectedPendingIds.length})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleBulkDeletePending}
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 font-semibold text-xs flex items-center gap-1"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Eliminar ({selectedPendingIds.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {pendingTxs.length === 0 ? (
                   <p className="text-sm text-slate-400">
                     Tu bandeja está al día. Los comprobantes, pagos de Mercado Pago y resúmenes importados aparecerán acá.
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {pendingTxs.map((tx) => (
+                    {pendingTxs.map((tx) => {
+                      const isSelected = selectedPendingIds.includes(tx.id);
+                      return (
                       <div
                         key={tx.id}
-                        className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                        className={`p-4 rounded-xl bg-slate-950/70 border transition flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                          isSelected ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-slate-800'
+                        }`}
                       >
-                        <div className="space-y-1">
+                        <div className="flex items-start gap-3">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectPending(tx.id)}
+                            className="mt-1 h-4 w-4 accent-emerald-500 rounded cursor-pointer shrink-0"
+                            aria-label={`Seleccionar ${tx.description}`}
+                          />
+                          <div className="space-y-1">
                           <div className="flex items-center gap-2">
                             <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
                               {formatTxSource(tx.source)}
@@ -1201,6 +1309,7 @@ export default function App() {
                           <p className="text-lg font-bold text-slate-100">
                             {formatMoney(tx.amount, tx.currency)}
                           </p>
+                          </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -1241,7 +1350,8 @@ export default function App() {
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>
