@@ -261,21 +261,59 @@ export default async function handler(req, res) {
 
     const descMap = {
       payout: 'Transferencia enviada (CBU/Banco)',
-      money_transfer: 'Transferencia',
+      reserve_for_payout: 'Transferencia enviada (CBU/Banco)',
+      bank_transfer: 'Transferencia bancaria',
+      money_transfer: 'Transferencia Mercado Pago',
       payment: 'Pago / Compra',
+      reserve_for_payment: 'Pago / Compra',
       refund: 'Devolución',
       chargeback: 'Contracargo',
-      reserve_for_payout: 'Reserva para transferencia',
-      yield: 'Rendimiento diario'
+      asset_management: 'Mercado Fondo (Rendimiento / Movimiento)',
+      asset_management_return: 'Rendimiento diario (Mercado Fondo)',
+      asset_management_investment: 'Inversión en Mercado Fondo',
+      asset_management_redemption: 'Rescate de Mercado Fondo',
+      yield: 'Rendimiento diario (Mercado Fondo)',
+      cash_in: 'Ingreso de dinero',
+      account_fund: 'Ingreso de dinero',
+      credit_payment: 'Cuota Mercado Crédito',
+      consumer_credits: 'Cuota Mercado Crédito',
+      tax: 'Impuesto / Retención',
+      tax_withholding: 'Retención impositiva',
+      fee: 'Comisión Mercado Pago',
+      shipping: 'Envío'
     };
+
+    const IGNORED_KEYWORDS = [
+      'balance',
+      'total',
+      'subtotal',
+      'initial',
+      'final',
+      'unavailable',
+      'saldo'
+    ];
 
     let created = 0;
     let skipped = 0;
 
     for (let r = 1; r < lines.length; r++) {
       const cols = parseCsvLine(lines[r], sep);
-      const recordType = iRecordType >= 0 ? String(cols[iRecordType] || '').toLowerCase() : '';
-      if (recordType.includes('balance') || recordType.includes('total') || recordType.includes('subtotal')) {
+      const recordType = iRecordType >= 0 ? String(cols[iRecordType] || '').trim().toLowerCase() : '';
+      const rawDesc = iDesc >= 0 ? String(cols[iDesc] || '').trim() : '';
+      const rawDescLower = rawDesc.toLowerCase();
+      const rawSourceId = iSourceId >= 0 ? String(cols[iSourceId] || '').trim() : '';
+
+      // Las filas de saldo inicial/final/subtotal no tienen SOURCE_ID o tienen palabras clave de saldo
+      if (iSourceId >= 0 && !rawSourceId) {
+        continue;
+      }
+      if (
+        IGNORED_KEYWORDS.some((kw) => recordType.includes(kw) || rawDescLower.includes(kw))
+      ) {
+        continue;
+      }
+      // Evitar registros de bloqueo/desbloqueo interno que no afectan el saldo real
+      if (recordType === 'block' || recordType === 'unblock') {
         continue;
       }
 
@@ -302,17 +340,45 @@ export default async function handler(req, res) {
       const parsedDate = rawDate ? new Date(rawDate) : new Date();
       const occurredAt = Number.isNaN(parsedDate.getTime()) ? new Date().toISOString() : parsedDate.toISOString();
 
-      const sourceId = iSourceId >= 0 && cols[iSourceId] ? String(cols[iSourceId]) : `rel_${occurredAt}_${amount}_${r}`;
+      const sourceId = rawSourceId || `rel_${occurredAt}_${amount}_${r}`;
       const docId = buildIdempotencyId('mp', uid, sourceId);
       const ref = adminDb.collection('transactions').doc(docId);
       const snap = await ref.get();
-      if (snap.exists) {
+      const existingData = snap.exists ? snap.data() : null;
+
+      let friendlyDesc = descMap[rawDescLower];
+      if (!friendlyDesc) {
+        if (rawDescLower.startsWith('asset_management')) {
+          friendlyDesc =
+            txType === 'income'
+              ? 'Rendimiento / Rescate Mercado Fondo'
+              : 'Inversión Mercado Fondo';
+        } else if (rawDescLower.startsWith('reserve_for_')) {
+          friendlyDesc = 'Transferencia enviada (CBU/Banco)';
+        } else {
+          friendlyDesc = rawDesc || 'Movimiento Mercado Pago';
+        }
+      }
+
+      if (existingData) {
+        const uglyExisting =
+          existingData.status === 'pending' &&
+          /^(asset_management|reserve_for_|reserva para transferencia|movimiento mercado pago)/i.test(
+            String(existingData.description || '')
+          );
+        if (uglyExisting) {
+          await ref.set(
+            {
+              description: friendlyDesc.slice(0, 200),
+              merchant: friendlyDesc.slice(0, 120)
+            },
+            { merge: true }
+          );
+        }
         skipped += 1;
         continue;
       }
 
-      const rawDesc = iDesc >= 0 ? String(cols[iDesc] || '').trim() : '';
-      const friendlyDesc = descMap[rawDesc.toLowerCase()] || rawDesc || 'Movimiento Mercado Pago';
       const categoryId = await matchCategoryByRules(uid, friendlyDesc, txType);
 
       await ref.set({

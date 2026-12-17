@@ -96,6 +96,50 @@ export default async function handler(req, res) {
     let created = 0;
     let skipped = 0;
 
+    // Cache de nombres por user_id para resolver destinatarios de transferencias dentro de MP
+    const userNameCache = new Map();
+    const resolveMpUserName = async (targetId) => {
+      if (!targetId) return '';
+      if (userNameCache.has(targetId)) return userNameCache.get(targetId);
+      let name = '';
+      try {
+        const uRes = await fetch(`https://api.mercadolibre.com/users/${encodeURIComponent(targetId)}`, {
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (uRes.ok) {
+          const u = await uRes.json();
+          const full = [u.first_name, u.last_name].filter(Boolean).join(' ').trim();
+          name = full || u.nickname || '';
+        }
+      } catch {
+        // ignorar si no se puede consultar
+      }
+      userNameCache.set(targetId, name);
+      return name;
+    };
+
+    const GENERIC_LABELS = new Set([
+      'varios',
+      'intra mp',
+      'intra_mp',
+      'recurring_payment',
+      'regular_payment',
+      'money_transfer',
+      'account_fund',
+      'online_payments',
+      'mercadopago',
+      'mercado pago',
+      'wallet',
+      'others',
+      'otros'
+    ]);
+    const cleanLabel = (val) => {
+      const s = String(val || '').trim();
+      if (!s) return '';
+      if (GENERIC_LABELS.has(s.toLowerCase())) return '';
+      return s;
+    };
+
     while (offset < cap) {
       const params = new URLSearchParams({
         sort: 'date_created',
@@ -144,6 +188,7 @@ export default async function handler(req, res) {
         }
 
         const collectorId = p.collector_id ? String(p.collector_id) : '';
+        const payerId = p.payer?.id ? String(p.payer.id) : '';
         const isIncome = Boolean(mpUserId && collectorId && collectorId === mpUserId);
         const txType = isIncome ? 'income' : 'expense';
 
@@ -156,28 +201,52 @@ export default async function handler(req, res) {
         };
         const methodLabel = methodLabels[p.payment_type_id] || methodLabels[p.payment_method_id] || '';
 
-        const itemTitle = p.additional_info?.items?.[0]?.title;
+        const itemTitle = cleanLabel(p.additional_info?.items?.[0]?.title);
         const poi = p.point_of_interaction || {};
         const bankInfo = poi.transaction_data?.bank_info || {};
-        const counterpartyName = isIncome
-          ? bankInfo.payer?.account_holder_name || [p.payer?.first_name, p.payer?.last_name].filter(Boolean).join(' ')
-          : bankInfo.collector?.account_holder_name || poi.business_info?.branch || poi.business_info?.unit;
+        const payerFullName = [p.payer?.first_name, p.payer?.last_name].filter(Boolean).join(' ').trim();
+        const collectorFullName = [p.collector?.first_name, p.collector?.last_name].filter(Boolean).join(' ').trim();
 
-        const rawDesc = p.description && p.description !== 'Varios' && p.description !== 'recurring_payment'
-          ? p.description
-          : '';
-        const primaryLabel =
-          counterpartyName ||
-          itemTitle ||
-          rawDesc ||
-          p.statement_descriptor ||
-          (p.operation_type === 'recurring_payment' ? 'Suscripción / Débito automático' : 'Movimiento Mercado Pago');
+        let counterpartyName = isIncome
+          ? cleanLabel(bankInfo.payer?.account_holder_name) || cleanLabel(payerFullName)
+          : cleanLabel(bankInfo.collector?.account_holder_name) ||
+            cleanLabel(collectorFullName) ||
+            cleanLabel(poi.business_info?.branch) ||
+            cleanLabel(poi.business_info?.unit);
 
-        const descParts = [
-          primaryLabel,
-          rawDesc && rawDesc !== primaryLabel ? rawDesc : '',
-          methodLabel ? `(${methodLabel})` : ''
-        ].filter(Boolean);
+        if (!counterpartyName) {
+          const targetId = isIncome ? payerId : collectorId;
+          if (targetId && targetId !== mpUserId) {
+            counterpartyName = cleanLabel(await resolveMpUserName(targetId));
+          }
+        }
+
+        const rawDesc = cleanLabel(p.description);
+        const stmtDesc = cleanLabel(p.statement_descriptor);
+
+        const opFallback =
+          p.operation_type === 'money_transfer'
+            ? isIncome
+              ? 'Transferencia recibida'
+              : 'Transferencia enviada'
+            : p.operation_type === 'recurring_payment'
+              ? 'Suscripción / Débito automático'
+              : p.operation_type === 'account_fund'
+                ? 'Ingreso de dinero'
+                : 'Pago Mercado Pago';
+
+        const primaryLabel = counterpartyName || itemTitle || rawDesc || stmtDesc || opFallback;
+
+        const subtitle =
+          p.operation_type === 'money_transfer' && counterpartyName
+            ? isIncome
+              ? 'Transferencia recibida'
+              : 'Transferencia enviada'
+            : rawDesc && rawDesc !== primaryLabel
+              ? rawDesc
+              : '';
+
+        const descParts = [primaryLabel, subtitle, methodLabel ? `(${methodLabel})` : ''].filter(Boolean);
         const desc = String(descParts.join(' · ')).slice(0, 200);
         const categoryId = existingData?.categoryId || (await matchCategoryByRules(uid, desc, txType));
 
@@ -186,7 +255,7 @@ export default async function handler(req, res) {
             {
               type: txType,
               description: desc,
-              merchant: String(counterpartyName || p.statement_descriptor || primaryLabel || '').slice(0, 120),
+              merchant: String(counterpartyName || stmtDesc || primaryLabel || '').slice(0, 120),
               ...(categoryId ? { categoryId } : {})
             },
             { merge: true }
@@ -205,7 +274,7 @@ export default async function handler(req, res) {
           currency: p.currency_id === 'USD' ? 'USD' : 'ARS',
           occurredAt: p.date_approved || p.date_created || new Date().toISOString(),
           description: desc,
-          merchant: String(counterpartyName || p.statement_descriptor || primaryLabel || '').slice(0, 120),
+          merchant: String(counterpartyName || stmtDesc || primaryLabel || '').slice(0, 120),
           source: 'mercadopago',
           externalId: String(p.id),
           idempotencyHash: docId,
