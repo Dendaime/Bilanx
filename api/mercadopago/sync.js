@@ -1,0 +1,151 @@
+import {
+  adminDb,
+  buildIdempotencyId,
+  matchCategoryByRules,
+  verifyRequestAuth
+} from '../_firebaseAdmin.js';
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+  const user = await verifyRequestAuth(req, res);
+  if (!user) return;
+
+  try {
+    const uid = user.uid;
+    const { accessToken, accountId, beginDate, endDate, maxResults = 200 } = req.body || {};
+
+    const secretRef = adminDb.collection('userSecrets').doc(uid);
+    const secretSnap = await secretRef.get();
+    const saved = secretSnap.exists ? secretSnap.data() : {};
+
+    const providedToken = String(accessToken || '').trim();
+    const token = providedToken || String(saved?.mercadoPagoToken || process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
+    const resolvedAccountId = String(accountId || saved?.mercadoPagoAccountId || '').trim();
+
+    if (!token) {
+      return res.status(400).json({ error: 'Ingresá tu Access Token de Mercado Pago (se guardará de forma segura).' });
+    }
+    if (!resolvedAccountId) {
+      return res.status(400).json({ error: 'Seleccioná la cuenta de Mercado Pago destino.' });
+    }
+
+    if (providedToken || (resolvedAccountId && resolvedAccountId !== saved?.mercadoPagoAccountId)) {
+      await secretRef.set(
+        {
+          ...(providedToken ? { mercadoPagoToken: providedToken } : {}),
+          mercadoPagoAccountId: resolvedAccountId,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+    }
+
+    let mpUserId = null;
+    try {
+      const meRes = await fetch('https://api.mercadopago.com/users/me', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (meRes.ok) {
+        const me = await meRes.json();
+        mpUserId = me?.id ? String(me.id) : null;
+      }
+    } catch {
+      // Continuar sin mpUserId si falla
+    }
+
+    const pageSize = 50;
+    const cap = Math.min(Math.max(Number(maxResults) || 200, 1), 500);
+    let offset = 0;
+    let totalChecked = 0;
+    let created = 0;
+    let skipped = 0;
+
+    while (offset < cap) {
+      const params = new URLSearchParams({
+        sort: 'date_created',
+        criteria: 'desc',
+        limit: String(pageSize),
+        offset: String(offset)
+      });
+
+      if (beginDate || endDate) {
+        params.set('range', 'date_created');
+        const startIso = beginDate
+          ? new Date(`${beginDate}T00:00:00.000Z`).toISOString()
+          : '2020-01-01T00:00:00.000Z';
+        const endIso = endDate
+          ? new Date(`${endDate}T23:59:59.999Z`).toISOString()
+          : new Date().toISOString();
+        params.set('begin_date', startIso);
+        params.set('end_date', endIso);
+      }
+
+      const mpUrl = `https://api.mercadopago.com/v1/payments/search?${params.toString()}`;
+      const mpRes = await fetch(mpUrl, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+
+      if (!mpRes.ok) {
+        const txt = await mpRes.text();
+        return res.status(502).json({ error: `Mercado Pago respondió ${mpRes.status}: ${txt.slice(0, 200)}` });
+      }
+
+      const data = await mpRes.json();
+      const results = Array.isArray(data.results) ? data.results : [];
+      if (results.length === 0) break;
+
+      totalChecked += results.length;
+
+      for (const p of results) {
+        if (p.status !== 'approved') continue;
+        const docId = buildIdempotencyId('mp', uid, String(p.id));
+        const ref = adminDb.collection('transactions').doc(docId);
+        const snap = await ref.get();
+        if (snap.exists) {
+          skipped += 1;
+          continue;
+        }
+
+        const collectorId = p.collector_id ? String(p.collector_id) : '';
+        const isIncome = Boolean(mpUserId && collectorId && collectorId === mpUserId);
+        const txType = isIncome ? 'income' : 'expense';
+
+        const descParts = [
+          p.description,
+          p.statement_descriptor,
+          p.payment_method_id ? `(${p.payment_method_id})` : ''
+        ].filter(Boolean);
+        const desc = String(descParts.join(' · ') || p.operation_type || 'Movimiento Mercado Pago').slice(0, 200);
+        const categoryId = await matchCategoryByRules(uid, desc, txType);
+
+        await ref.set({
+          ownerId: uid,
+          type: txType,
+          status: 'pending',
+          accountId: resolvedAccountId,
+          ...(categoryId ? { categoryId } : {}),
+          amount: Math.abs(Number(p.transaction_amount || 0)),
+          currency: p.currency_id === 'USD' ? 'USD' : 'ARS',
+          occurredAt: p.date_approved || p.date_created || new Date().toISOString(),
+          description: desc,
+          merchant: String(p.statement_descriptor || p.description || '').slice(0, 120),
+          source: 'mercadopago',
+          externalId: String(p.id),
+          idempotencyHash: docId,
+          operationNumber: String(p.id),
+          createdAt: new Date().toISOString()
+        });
+        created += 1;
+      }
+
+      if (results.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return res.status(200).json({ created, skipped, totalChecked });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Error sincronizando Mercado Pago.' });
+  }
+}
