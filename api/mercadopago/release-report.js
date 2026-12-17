@@ -112,6 +112,7 @@ export default async function handler(req, res) {
         ? `${endDate}T23:59:59Z`
         : new Date().toISOString().slice(0, 10) + 'T23:59:59Z';
 
+      const requestedAt = Date.now();
       const genRes = await fetch('https://api.mercadopago.com/v1/account/release_report', {
         method: 'POST',
         headers: {
@@ -132,12 +133,11 @@ export default async function handler(req, res) {
       const body = await genRes.json().catch(() => ({}));
       return res.status(200).json({
         status: 'generating',
-        fileName: body.file_name || null,
-        message: 'Reporte completo solicitado a Mercado Pago. Esperá 10 segundos y tocá "Importar reporte listo".'
+        requestedAt,
+        fileName: body.file_name || null
       });
     }
 
-    // action === 'import'
     const listRes = await fetch('https://api.mercadopago.com/v1/account/release_report/list', {
       headers: {
         Accept: 'application/json',
@@ -147,20 +147,40 @@ export default async function handler(req, res) {
 
     if (!listRes.ok) {
       const txt = await listRes.text();
-      return res.status(502).json({ error: `No se pudo listar reportes (${listRes.status}): ${txt.slice(0, 200)}` });
+      return res.status(502).json({ error: `No se pudo consultar reportes (${listRes.status}): ${txt.slice(0, 200)}` });
     }
 
     const reports = await listRes.json();
     const list = Array.isArray(reports) ? reports : [];
-    const latest = list.find((r) => r.file_name);
-    if (!latest?.file_name) {
+
+    if (action === 'check') {
+      const requestedAt = Number(req.body?.requestedAt || 0);
+      const expectedFileName = String(req.body?.fileName || '').trim();
+      const match = list.find((r) => {
+        if (!r.file_name) return false;
+        if (expectedFileName && r.file_name === expectedFileName) return true;
+        if (requestedAt && r.date_created) {
+          const createdMs = new Date(r.date_created).getTime();
+          return !Number.isNaN(createdMs) && createdMs >= requestedAt - 15000;
+        }
+        return false;
+      });
+      return res.status(200).json({
+        ready: Boolean(match?.file_name),
+        fileName: match?.file_name || null
+      });
+    }
+
+    // action === 'import'
+    const targetFileName = String(req.body?.fileName || '').trim() || list.find((r) => r.file_name)?.file_name;
+    if (!targetFileName) {
       return res.status(404).json({
-        error: 'Todavía no hay ningún reporte listo. Tocá "Generar reporte completo" y esperá unos segundos.'
+        error: 'Todavía no hay ningún reporte disponible en Mercado Pago.'
       });
     }
 
     const dlRes = await fetch(
-      `https://api.mercadopago.com/v1/account/release_report/${encodeURIComponent(latest.file_name)}`,
+      `https://api.mercadopago.com/v1/account/release_report/${encodeURIComponent(targetFileName)}`,
       {
         headers: { Authorization: `Bearer ${token}` }
       }
@@ -178,7 +198,7 @@ export default async function handler(req, res) {
       .filter(Boolean);
 
     if (lines.length < 2) {
-      return res.status(200).json({ created: 0, skipped: 0, fileName: latest.file_name });
+      return res.status(200).json({ created: 0, skipped: 0, fileName: targetFileName });
     }
 
     const sep = lines[0].includes(';') ? ';' : ',';
@@ -269,7 +289,7 @@ export default async function handler(req, res) {
       created += 1;
     }
 
-    return res.status(200).json({ created, skipped, fileName: latest.file_name });
+    return res.status(200).json({ created, skipped, fileName: targetFileName });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Error procesando reporte completo.' });
   }
