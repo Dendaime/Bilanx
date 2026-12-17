@@ -1,0 +1,276 @@
+import {
+  adminDb,
+  buildIdempotencyId,
+  matchCategoryByRules,
+  verifyRequestAuth
+} from '../_firebaseAdmin.js';
+
+function parseCsvLine(line, sep) {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function parseNumber(val) {
+  if (!val) return 0;
+  const cleaned = String(val).replace(/\$/g, '').replace(/\s/g, '');
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    return Number(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+  }
+  if (cleaned.includes(',')) {
+    return Number(cleaned.replace(',', '.')) || 0;
+  }
+  return Number(cleaned) || 0;
+}
+
+async function getValidMpToken(uid, providedToken, providedAccountId) {
+  const secretRef = adminDb.collection('userSecrets').doc(uid);
+  const secretSnap = await secretRef.get();
+  const saved = secretSnap.exists ? secretSnap.data() : {};
+
+  let token = String(providedToken || saved?.mercadoPagoToken || process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
+  const accountId = String(providedAccountId || saved?.mercadoPagoAccountId || '').trim();
+
+  if (
+    !providedToken &&
+    saved?.mercadoPagoRefreshToken &&
+    saved?.mercadoPagoExpiresAt &&
+    Date.now() > Number(saved.mercadoPagoExpiresAt) - 5 * 60 * 1000 &&
+    process.env.MP_CLIENT_ID &&
+    process.env.MP_CLIENT_SECRET
+  ) {
+    const refreshRes = await fetch('https://api.mercadopago.com/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: process.env.MP_CLIENT_ID,
+        client_secret: process.env.MP_CLIENT_SECRET,
+        grant_type: 'refresh_token',
+        refresh_token: saved.mercadoPagoRefreshToken
+      })
+    });
+    if (refreshRes.ok) {
+      const refreshed = await refreshRes.json();
+      token = String(refreshed.access_token || token);
+      await secretRef.set(
+        {
+          mercadoPagoToken: token,
+          mercadoPagoRefreshToken: String(refreshed.refresh_token || saved.mercadoPagoRefreshToken),
+          mercadoPagoExpiresAt: Date.now() + Number(refreshed.expires_in || 21600) * 1000,
+          updatedAt: new Date().toISOString()
+        },
+        { merge: true }
+      );
+    }
+  }
+
+  return { token, accountId };
+}
+
+export default async function handler(req, res) {
+  if (req.method !== 'POST') {
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+  const user = await verifyRequestAuth(req, res);
+  if (!user) return;
+
+  try {
+    const uid = user.uid;
+    const { action = 'generate', accessToken, accountId, beginDate, endDate } = req.body || {};
+    const { token, accountId: resolvedAccountId } = await getValidMpToken(uid, accessToken, accountId);
+
+    if (!token) {
+      return res.status(400).json({ error: 'Conectá tu cuenta de Mercado Pago primero.' });
+    }
+    if (!resolvedAccountId) {
+      return res.status(400).json({ error: 'Seleccioná la cuenta de Mercado Pago destino.' });
+    }
+
+    if (action === 'generate') {
+      const startIso = beginDate
+        ? `${beginDate}T00:00:00Z`
+        : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10) + 'T00:00:00Z';
+      const endIso = endDate
+        ? `${endDate}T23:59:59Z`
+        : new Date().toISOString().slice(0, 10) + 'T23:59:59Z';
+
+      const genRes = await fetch('https://api.mercadopago.com/v1/account/release_report', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ begin_date: startIso, end_date: endIso })
+      });
+
+      if (!genRes.ok && genRes.status !== 202 && genRes.status !== 203) {
+        const txt = await genRes.text();
+        return res.status(502).json({
+          error: `Mercado Pago no pudo generar el reporte (${genRes.status}): ${txt.slice(0, 200)}`
+        });
+      }
+
+      const body = await genRes.json().catch(() => ({}));
+      return res.status(200).json({
+        status: 'generating',
+        fileName: body.file_name || null,
+        message: 'Reporte completo solicitado a Mercado Pago. Esperá 10 segundos y tocá "Importar reporte listo".'
+      });
+    }
+
+    // action === 'import'
+    const listRes = await fetch('https://api.mercadopago.com/v1/account/release_report/list', {
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`
+      }
+    });
+
+    if (!listRes.ok) {
+      const txt = await listRes.text();
+      return res.status(502).json({ error: `No se pudo listar reportes (${listRes.status}): ${txt.slice(0, 200)}` });
+    }
+
+    const reports = await listRes.json();
+    const list = Array.isArray(reports) ? reports : [];
+    const latest = list.find((r) => r.file_name);
+    if (!latest?.file_name) {
+      return res.status(404).json({
+        error: 'Todavía no hay ningún reporte listo. Tocá "Generar reporte completo" y esperá unos segundos.'
+      });
+    }
+
+    const dlRes = await fetch(
+      `https://api.mercadopago.com/v1/account/release_report/${encodeURIComponent(latest.file_name)}`,
+      {
+        headers: { Authorization: `Bearer ${token}` }
+      }
+    );
+
+    if (!dlRes.ok) {
+      const txt = await dlRes.text();
+      return res.status(502).json({ error: `No se pudo descargar el reporte (${dlRes.status}): ${txt.slice(0, 200)}` });
+    }
+
+    const csvText = await dlRes.text();
+    const lines = csvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    if (lines.length < 2) {
+      return res.status(200).json({ created: 0, skipped: 0, fileName: latest.file_name });
+    }
+
+    const sep = lines[0].includes(';') ? ';' : ',';
+    const headers = parseCsvLine(lines[0], sep).map((h) => h.toUpperCase());
+    const idx = (names) => headers.findIndex((h) => names.some((n) => h === n || h.includes(n)));
+
+    const iDate = idx(['DATE', 'RELEASE_DATE', 'FECHA']);
+    const iSourceId = idx(['SOURCE_ID', 'OPERATION_ID', 'ID']);
+    const iDesc = idx(['DESCRIPTION', 'DETAIL', 'DESCRIPCION']);
+    const iRecordType = idx(['RECORD_TYPE', 'TIPO']);
+    const iCredit = idx(['NET_CREDIT_AMOUNT', 'CREDIT']);
+    const iDebit = idx(['NET_DEBIT_AMOUNT', 'DEBIT']);
+    const iGross = idx(['GROSS_AMOUNT', 'AMOUNT']);
+
+    const descMap = {
+      payout: 'Transferencia enviada (CBU/Banco)',
+      money_transfer: 'Transferencia',
+      payment: 'Pago / Compra',
+      refund: 'Devolución',
+      chargeback: 'Contracargo',
+      reserve_for_payout: 'Reserva para transferencia',
+      yield: 'Rendimiento diario'
+    };
+
+    let created = 0;
+    let skipped = 0;
+
+    for (let r = 1; r < lines.length; r++) {
+      const cols = parseCsvLine(lines[r], sep);
+      const recordType = iRecordType >= 0 ? String(cols[iRecordType] || '').toLowerCase() : '';
+      if (recordType.includes('balance') || recordType.includes('total') || recordType.includes('subtotal')) {
+        continue;
+      }
+
+      const credit = iCredit >= 0 ? Math.abs(parseNumber(cols[iCredit])) : 0;
+      const debit = iDebit >= 0 ? Math.abs(parseNumber(cols[iDebit])) : 0;
+      const gross = iGross >= 0 ? parseNumber(cols[iGross]) : 0;
+
+      let amount = 0;
+      let txType = 'expense';
+      if (credit > 0) {
+        amount = credit;
+        txType = 'income';
+      } else if (debit > 0) {
+        amount = debit;
+        txType = 'expense';
+      } else if (gross !== 0) {
+        amount = Math.abs(gross);
+        txType = gross > 0 ? 'income' : 'expense';
+      } else {
+        continue;
+      }
+
+      const rawDate = iDate >= 0 ? cols[iDate] : '';
+      const parsedDate = rawDate ? new Date(rawDate) : new Date();
+      const occurredAt = Number.isNaN(parsedDate.getTime()) ? new Date().toISOString() : parsedDate.toISOString();
+
+      const sourceId = iSourceId >= 0 && cols[iSourceId] ? String(cols[iSourceId]) : `rel_${occurredAt}_${amount}_${r}`;
+      const docId = buildIdempotencyId('mp', uid, sourceId);
+      const ref = adminDb.collection('transactions').doc(docId);
+      const snap = await ref.get();
+      if (snap.exists) {
+        skipped += 1;
+        continue;
+      }
+
+      const rawDesc = iDesc >= 0 ? String(cols[iDesc] || '').trim() : '';
+      const friendlyDesc = descMap[rawDesc.toLowerCase()] || rawDesc || 'Movimiento Mercado Pago';
+      const categoryId = await matchCategoryByRules(uid, friendlyDesc, txType);
+
+      await ref.set({
+        ownerId: uid,
+        type: txType,
+        status: 'pending',
+        accountId: resolvedAccountId,
+        ...(categoryId ? { categoryId } : {}),
+        amount,
+        currency: 'ARS',
+        occurredAt,
+        description: friendlyDesc.slice(0, 200),
+        merchant: friendlyDesc.slice(0, 120),
+        source: 'mercadopago',
+        externalId: sourceId.slice(0, 128),
+        idempotencyHash: docId,
+        operationNumber: sourceId.slice(0, 64),
+        createdAt: new Date().toISOString()
+      });
+      created += 1;
+    }
+
+    return res.status(200).json({ created, skipped, fileName: latest.file_name });
+  } catch (err) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Error procesando reporte completo.' });
+  }
+}

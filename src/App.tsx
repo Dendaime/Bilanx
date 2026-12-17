@@ -623,6 +623,42 @@ export default function App() {
     }
   }
 
+  async function handleMercadoPagoReleaseReport(action: 'generate' | 'import') {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    setBusy(true);
+    try {
+      const idToken = await u.getIdToken();
+      const resp = await fetch('/api/mercadopago/release-report', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          action,
+          accessToken: mpToken || undefined,
+          accountId: mpAccountId || accounts[0]?.id,
+          beginDate: mpBeginDate || undefined,
+          endDate: mpEndDate || undefined
+        })
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'Error con reporte completo de Mercado Pago.');
+      if (action === 'generate') {
+        setStatusMsg(json.message || 'Reporte solicitado. Esperá 10 segundos y tocá "Importar reporte".');
+      } else {
+        setStatusMsg(
+          `Reporte completo (${json.fileName}): ${json.created} movimientos nuevos, ${json.skipped} ya existentes.`
+        );
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Error con reporte completo.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const pendingTxs = useMemo(() => transactions.filter((t) => t.status === 'pending'), [transactions]);
   const confirmedTxs = useMemo(() => transactions.filter((t) => t.status === 'confirmed'), [transactions]);
 
@@ -1106,6 +1142,25 @@ export default function App() {
                   >
                     Sincronizar rango
                   </button>
+                  <div className="pt-1.5 border-t border-slate-800/80 grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleMercadoPagoReleaseReport('generate')}
+                      className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-medium"
+                      title="Incluye transferencias CBU/CVU y rendimientos"
+                    >
+                      1. Pedir reporte CBU
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleMercadoPagoReleaseReport('import')}
+                      className="py-1.5 px-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-medium"
+                    >
+                      2. Importar reporte
+                    </button>
+                  </div>
                 </form>
               </div>
 
