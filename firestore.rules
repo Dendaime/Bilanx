@@ -1,0 +1,188 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - accounts/{accountId}: ownerId (string <= 128, immutable), name (string <= 80), type (cash|bank|wallet|credit_card), currency (ARS|USD), institution (opt string <= 80), initialBalance (number), cbuCvu (opt string <= 32), alias (opt string <= 64), creditLimit (opt number), closingDay (opt number 1..31), dueDay (opt number 1..31), color (opt string <= 16), isArchived (bool), createdAt (string <= 40, immutable)
+// - categories/{categoryId}: ownerId (string <= 128, immutable), name (string <= 60), type (income|expense), icon (opt string <= 32), color (opt string <= 16), createdAt (string <= 40, immutable)
+// - installmentPlans/{planId}: ownerId (string <= 128, immutable), accountId (string <= 128), categoryId (opt string <= 128), description (string <= 160), merchant (opt string <= 120), totalAmount (number > 0), installmentsCount (number 1..60), currency (ARS|USD), exchangeRate (opt number > 0), purchaseDate (string <= 40), firstStatementMonth (string <= 10), createdAt (string <= 40, immutable)
+// - transactions/{txId}: ownerId (string <= 128, immutable), type (income|expense|transfer), status (pending|confirmed), accountId (string <= 128), destinationAccountId (opt string <= 128), categoryId (opt string <= 128), amount (number > 0), currency (ARS|USD), exchangeRate (opt number > 0), occurredAt (string <= 40), statementMonth (opt string <= 10), description (string <= 200), merchant (opt string <= 120), notes (opt string <= 500), installmentPlanId (opt string <= 128), installmentNumber (opt number >= 1), installmentTotal (opt number >= 1), source (manual|mercadopago|receipt_ai|import_file|installment_auto), externalId (opt string <= 128), idempotencyHash (opt string <= 128), operationNumber (opt string <= 64), counterpartyCbuCvu (opt string <= 32), counterpartyAlias (opt string <= 64), createdAt (string <= 40, immutable)
+// - categoryRules/{ruleId}: ownerId (string <= 128, immutable), pattern (string <= 100), matchType (contains|exact), transactionType (income|expense), categoryId (string <= 128), priority (opt number), usageCount (opt number >= 0), isActive (bool), createdAt (string <= 40, immutable)
+//
+// Access Matrix:
+// - All 5 collections: get/list/delete -> owner only (resource.data.ownerId == request.auth.uid); create -> owner only (request.resource.data.ownerId == request.auth.uid) + schema validator; update -> owner only + schema validator + ownerId & createdAt immutable.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptPositiveNumber(data, key) {
+      return !(key in data) || (data[key] is number && data[key] > 0);
+    }
+
+    function isValidAccount(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'type', 'currency', 'initialBalance', 'isArchived', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'type', 'currency', 'institution', 'initialBalance',
+          'cbuCvu', 'alias', 'creditLimit', 'closingDay', 'dueDay', 'color', 'isArchived', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.type in ['cash', 'bank', 'wallet', 'credit_card']
+        && data.currency in ['ARS', 'USD']
+        && data.initialBalance is number
+        && data.isArchived is bool
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && isOptString(data, 'institution', 80)
+        && isOptString(data, 'cbuCvu', 32)
+        && isOptString(data, 'alias', 64)
+        && isOptString(data, 'color', 16)
+        && (!('creditLimit' in data) || (data.creditLimit is number && data.creditLimit >= 0))
+        && (!('closingDay' in data) || (data.closingDay is number && data.closingDay >= 1 && data.closingDay <= 31))
+        && (!('dueDay' in data) || (data.dueDay is number && data.dueDay >= 1 && data.dueDay <= 31));
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'type', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'type', 'icon', 'color', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.type in ['income', 'expense']
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && isOptString(data, 'icon', 32)
+        && isOptString(data, 'color', 16);
+    }
+
+    function isValidInstallmentPlan(data) {
+      return data.keys().hasAll([
+          'ownerId', 'accountId', 'description', 'totalAmount',
+          'installmentsCount', 'currency', 'purchaseDate', 'firstStatementMonth', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'accountId', 'categoryId', 'description', 'merchant',
+          'totalAmount', 'installmentsCount', 'currency', 'exchangeRate',
+          'purchaseDate', 'firstStatementMonth', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 160
+        && data.totalAmount is number && data.totalAmount > 0
+        && data.installmentsCount is number && data.installmentsCount >= 1 && data.installmentsCount <= 60
+        && data.currency in ['ARS', 'USD']
+        && data.purchaseDate is string && data.purchaseDate.size() <= 40
+        && data.firstStatementMonth is string && data.firstStatementMonth.size() <= 10
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && isOptString(data, 'categoryId', 128)
+        && isOptString(data, 'merchant', 120)
+        && isOptPositiveNumber(data, 'exchangeRate');
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'status', 'accountId', 'amount',
+          'currency', 'occurredAt', 'description', 'source', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'status', 'accountId', 'destinationAccountId', 'categoryId',
+          'amount', 'currency', 'exchangeRate', 'occurredAt', 'statementMonth',
+          'description', 'merchant', 'notes', 'installmentPlanId', 'installmentNumber',
+          'installmentTotal', 'source', 'externalId', 'idempotencyHash',
+          'operationNumber', 'counterpartyCbuCvu', 'counterpartyAlias', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.type in ['income', 'expense', 'transfer']
+        && data.status in ['pending', 'confirmed']
+        && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+        && data.amount is number && data.amount > 0
+        && data.currency in ['ARS', 'USD']
+        && data.occurredAt is string && data.occurredAt.size() <= 40
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
+        && data.source in ['manual', 'mercadopago', 'receipt_ai', 'import_file', 'installment_auto']
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && isOptString(data, 'destinationAccountId', 128)
+        && isOptString(data, 'categoryId', 128)
+        && isOptPositiveNumber(data, 'exchangeRate')
+        && isOptString(data, 'statementMonth', 10)
+        && isOptString(data, 'merchant', 120)
+        && isOptString(data, 'notes', 500)
+        && isOptString(data, 'installmentPlanId', 128)
+        && isOptPositiveNumber(data, 'installmentNumber')
+        && isOptPositiveNumber(data, 'installmentTotal')
+        && isOptString(data, 'externalId', 128)
+        && isOptString(data, 'idempotencyHash', 128)
+        && isOptString(data, 'operationNumber', 64)
+        && isOptString(data, 'counterpartyCbuCvu', 32)
+        && isOptString(data, 'counterpartyAlias', 64)
+        && (
+          (data.type == 'transfer' && 'destinationAccountId' in data && data.destinationAccountId != data.accountId && !('categoryId' in data))
+          ||
+          (data.type != 'transfer' && !('destinationAccountId' in data))
+        );
+    }
+
+    function isValidCategoryRule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'pattern', 'matchType', 'transactionType', 'categoryId', 'isActive', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'pattern', 'matchType', 'transactionType', 'categoryId',
+          'priority', 'usageCount', 'isActive', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.pattern is string && data.pattern.size() >= 1 && data.pattern.size() <= 100
+        && data.matchType in ['contains', 'exact']
+        && data.transactionType in ['income', 'expense']
+        && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 128
+        && data.isActive is bool
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && (!('priority' in data) || data.priority is number)
+        && (!('usageCount' in data) || (data.usageCount is number && data.usageCount >= 0));
+    }
+
+    match /accounts/{accountId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidAccount(request.resource.data);
+      allow update: if isDocOwner() && isValidAccount(request.resource.data) && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+    }
+
+    match /categories/{categoryId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidCategory(request.resource.data);
+      allow update: if isDocOwner() && isValidCategory(request.resource.data) && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+    }
+
+    match /installmentPlans/{planId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidInstallmentPlan(request.resource.data);
+      allow update: if isDocOwner() && isValidInstallmentPlan(request.resource.data) && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+    }
+
+    match /transactions/{txId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidTransaction(request.resource.data);
+      allow update: if isDocOwner() && isValidTransaction(request.resource.data) && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+    }
+
+    match /categoryRules/{ruleId} {
+      allow get, list, delete: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidCategoryRule(request.resource.data);
+      allow update: if isDocOwner() && isValidCategoryRule(request.resource.data) && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "bilanx-finance-app",
+    "production": "bilanx-finance-app"
+  }
+}

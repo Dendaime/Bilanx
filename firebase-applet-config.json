@@ -1,0 +1,11 @@
+{
+  "apiKey": "AIzaSyC9cEb4Xd0zG89dELKsZ-CgB7T0zngPz_U",
+  "appId": "1:156421018715:web:2a2c361cb4c32994b09b7e",
+  "authDomain": "bilanx-finance-app.firebaseapp.com",
+  "messagingSenderId": "156421018715",
+  "projectId": "bilanx-finance-app",
+  "projectNumber": "156421018715",
+  "storageBucket": "bilanx-finance-app.firebasestorage.app",
+  "version": "2",
+  "firestoreDatabaseId": "bilanx-db"
+}

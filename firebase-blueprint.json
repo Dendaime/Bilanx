@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "Account": {
+      "title": "Account",
+      "description": "Financial account (cash, bank, virtual wallet, or credit card)",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "pattern": "^(cash|bank|wallet|credit_card)$" },
+        "currency": { "type": "string", "pattern": "^(ARS|USD)$" },
+        "institution": { "type": "string", "maxLength": 80 },
+        "initialBalance": { "type": "number" },
+        "cbuCvu": { "type": "string", "maxLength": 32 },
+        "alias": { "type": "string", "maxLength": 64 },
+        "creditLimit": { "type": "number" },
+        "closingDay": { "type": "number" },
+        "dueDay": { "type": "number" },
+        "color": { "type": "string", "maxLength": 16 },
+        "isArchived": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "name", "type", "currency", "initialBalance", "isArchived", "createdAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Income or expense category",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 60 },
+        "type": { "type": "string", "pattern": "^(income|expense)$" },
+        "icon": { "type": "string", "maxLength": 32 },
+        "color": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "name", "type", "createdAt"]
+    },
+    "InstallmentPlan": {
+      "title": "InstallmentPlan",
+      "description": "Credit card installment purchase plan",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 160 },
+        "merchant": { "type": "string", "maxLength": 120 },
+        "totalAmount": { "type": "number" },
+        "installmentsCount": { "type": "number" },
+        "currency": { "type": "string", "pattern": "^(ARS|USD)$" },
+        "exchangeRate": { "type": "number" },
+        "purchaseDate": { "type": "string", "maxLength": 40 },
+        "firstStatementMonth": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "accountId", "description", "totalAmount", "installmentsCount", "currency", "purchaseDate", "firstStatementMonth", "createdAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Confirmed transaction or pending inbox draft",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "pattern": "^(income|expense|transfer)$" },
+        "status": { "type": "string", "pattern": "^(pending|confirmed)$" },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "destinationAccountId": { "type": "string", "maxLength": 128 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "pattern": "^(ARS|USD)$" },
+        "exchangeRate": { "type": "number" },
+        "occurredAt": { "type": "string", "maxLength": 40 },
+        "statementMonth": { "type": "string", "maxLength": 10 },
+        "description": { "type": "string", "maxLength": 200 },
+        "merchant": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "installmentPlanId": { "type": "string", "maxLength": 128 },
+        "installmentNumber": { "type": "number" },
+        "installmentTotal": { "type": "number" },
+        "source": { "type": "string", "pattern": "^(manual|mercadopago|receipt_ai|import_file|installment_auto)$" },
+        "externalId": { "type": "string", "maxLength": 128 },
+        "idempotencyHash": { "type": "string", "maxLength": 128 },
+        "operationNumber": { "type": "string", "maxLength": 64 },
+        "counterpartyCbuCvu": { "type": "string", "maxLength": 32 },
+        "counterpartyAlias": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "type", "status", "accountId", "amount", "currency", "occurredAt", "description", "source", "createdAt"]
+    },
+    "CategoryRule": {
+      "title": "CategoryRule",
+      "description": "Learned rule for automatic categorization",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "pattern": { "type": "string", "maxLength": 100 },
+        "matchType": { "type": "string", "pattern": "^(contains|exact)$" },
+        "transactionType": { "type": "string", "pattern": "^(income|expense)$" },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "priority": { "type": "number" },
+        "usageCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "pattern", "matchType", "transactionType", "categoryId", "isActive", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/accounts/{accountId}": {
+      "schema": "Account",
+      "description": "User financial accounts"
+    },
+    "/categories/{categoryId}": {
+      "schema": "Category",
+      "description": "User income and expense categories"
+    },
+    "/installmentPlans/{planId}": {
+      "schema": "InstallmentPlan",
+      "description": "Credit card installment plans"
+    },
+    "/transactions/{txId}": {
+      "schema": "Transaction",
+      "description": "Confirmed financial movements and pending inbox drafts"
+    },
+    "/categoryRules/{ruleId}": {
+      "schema": "CategoryRule",
+      "description": "User learned auto-categorization rules"
+    }
+  }
+}

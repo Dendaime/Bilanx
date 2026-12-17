@@ -1,0 +1,18 @@
+{
+  "name": "Bilanx — Finanzas Personales",
+  "short_name": "Bilanx",
+  "description": "Gestión de finanzas personales multi-moneda (ARS/USD), tarjetas en cuotas y carga cero fricción.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
