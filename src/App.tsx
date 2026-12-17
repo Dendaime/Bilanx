@@ -724,7 +724,7 @@ export default function App() {
         await new Promise((r) => setTimeout(r, 3000));
         const chk = await callApi({
           action: 'check',
-          requestedAt: gen.requestedAt,
+          previousFiles: gen.previousFiles,
           fileName: gen.fileName
         });
         if (chk.ready && chk.fileName) {

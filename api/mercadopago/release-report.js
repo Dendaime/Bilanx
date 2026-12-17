@@ -105,14 +105,58 @@ export default async function handler(req, res) {
     }
 
     if (action === 'generate') {
+      // 1. Verificar o crear configuración base del reporte si la cuenta nunca la tuvo
+      const cfgCheck = await fetch('https://api.mercadopago.com/v1/account/release_report/config', {
+        headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }
+      });
+      if (cfgCheck.status === 404) {
+        await fetch('https://api.mercadopago.com/v1/account/release_report/config', {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            file_name_prefix: 'bilanx-release-report',
+            display_timezone: 'GMT-03',
+            include_withdrawal_at_end: true,
+            columns: [
+              { key: 'DATE' },
+              { key: 'SOURCE_ID' },
+              { key: 'RECORD_TYPE' },
+              { key: 'DESCRIPTION' },
+              { key: 'NET_CREDIT_AMOUNT' },
+              { key: 'NET_DEBIT_AMOUNT' },
+              { key: 'GROSS_AMOUNT' }
+            ]
+          })
+        });
+      }
+
+      // 2. Guardar archivos previos para detectar el nuevo sin depender de zona horaria
+      let previousFiles = [];
+      try {
+        const preListRes = await fetch('https://api.mercadopago.com/v1/account/release_report/list', {
+          headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }
+        });
+        if (preListRes.ok) {
+          const preList = await preListRes.json();
+          if (Array.isArray(preList)) {
+            previousFiles = preList.map((r) => r.file_name).filter(Boolean);
+          }
+        }
+      } catch {
+        // continuar
+      }
+
+      const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
       const startIso = beginDate
         ? `${beginDate}T00:00:00Z`
         : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10) + 'T00:00:00Z';
-      const endIso = endDate
-        ? `${endDate}T23:59:59Z`
-        : new Date().toISOString().slice(0, 10) + 'T23:59:59Z';
+      const requestedEnd = endDate ? `${endDate}T23:59:59Z` : nowIso;
+      const endIso = requestedEnd > nowIso ? nowIso : requestedEnd;
 
-      const requestedAt = Date.now();
       const genRes = await fetch('https://api.mercadopago.com/v1/account/release_report', {
         method: 'POST',
         headers: {
@@ -123,17 +167,23 @@ export default async function handler(req, res) {
         body: JSON.stringify({ begin_date: startIso, end_date: endIso })
       });
 
-      if (!genRes.ok && genRes.status !== 202 && genRes.status !== 203) {
-        const txt = await genRes.text();
-        return res.status(502).json({
-          error: `Mercado Pago no pudo generar el reporte (${genRes.status}): ${txt.slice(0, 200)}`
+      const rawText = await genRes.text();
+      let body = {};
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        // texto plano
+      }
+
+      if (genRes.status === 203 || (!genRes.ok && genRes.status !== 202)) {
+        return res.status(400).json({
+          error: `Mercado Pago rechazó el reporte (${genRes.status}): ${body.message || rawText.slice(0, 200)}`
         });
       }
 
-      const body = await genRes.json().catch(() => ({}));
       return res.status(200).json({
         status: 'generating',
-        requestedAt,
+        previousFiles,
         fileName: body.file_name || null
       });
     }
@@ -154,16 +204,12 @@ export default async function handler(req, res) {
     const list = Array.isArray(reports) ? reports : [];
 
     if (action === 'check') {
-      const requestedAt = Number(req.body?.requestedAt || 0);
+      const previousFiles = new Set(Array.isArray(req.body?.previousFiles) ? req.body.previousFiles : []);
       const expectedFileName = String(req.body?.fileName || '').trim();
       const match = list.find((r) => {
         if (!r.file_name) return false;
         if (expectedFileName && r.file_name === expectedFileName) return true;
-        if (requestedAt && r.date_created) {
-          const createdMs = new Date(r.date_created).getTime();
-          return !Number.isNaN(createdMs) && createdMs >= requestedAt - 15000;
-        }
-        return false;
+        return !previousFiles.has(r.file_name);
       });
       return res.status(200).json({
         ready: Boolean(match?.file_name),
