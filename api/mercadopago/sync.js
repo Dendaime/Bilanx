@@ -21,11 +21,45 @@ export default async function handler(req, res) {
     const saved = secretSnap.exists ? secretSnap.data() : {};
 
     const providedToken = String(accessToken || '').trim();
-    const token = providedToken || String(saved?.mercadoPagoToken || process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
+    let token = providedToken || String(saved?.mercadoPagoToken || process.env.MERCADOPAGO_ACCESS_TOKEN || '').trim();
     const resolvedAccountId = String(accountId || saved?.mercadoPagoAccountId || '').trim();
 
+    // Auto-renovar token OAuth si está vencido o por vencer en menos de 5 minutos
+    if (
+      !providedToken &&
+      saved?.mercadoPagoRefreshToken &&
+      saved?.mercadoPagoExpiresAt &&
+      Date.now() > Number(saved.mercadoPagoExpiresAt) - 5 * 60 * 1000 &&
+      process.env.MP_CLIENT_ID &&
+      process.env.MP_CLIENT_SECRET
+    ) {
+      const refreshRes = await fetch('https://api.mercadopago.com/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: process.env.MP_CLIENT_ID,
+          client_secret: process.env.MP_CLIENT_SECRET,
+          grant_type: 'refresh_token',
+          refresh_token: saved.mercadoPagoRefreshToken
+        })
+      });
+      if (refreshRes.ok) {
+        const refreshed = await refreshRes.json();
+        token = String(refreshed.access_token || token);
+        await secretRef.set(
+          {
+            mercadoPagoToken: token,
+            mercadoPagoRefreshToken: String(refreshed.refresh_token || saved.mercadoPagoRefreshToken),
+            mercadoPagoExpiresAt: Date.now() + Number(refreshed.expires_in || 21600) * 1000,
+            updatedAt: new Date().toISOString()
+          },
+          { merge: true }
+        );
+      }
+    }
+
     if (!token) {
-      return res.status(400).json({ error: 'Ingresá tu Access Token de Mercado Pago (se guardará de forma segura).' });
+      return res.status(400).json({ error: 'Conectá tu cuenta de Mercado Pago primero.' });
     }
     if (!resolvedAccountId) {
       return res.status(400).json({ error: 'Seleccioná la cuenta de Mercado Pago destino.' });
@@ -34,7 +68,7 @@ export default async function handler(req, res) {
     if (providedToken || (resolvedAccountId && resolvedAccountId !== saved?.mercadoPagoAccountId)) {
       await secretRef.set(
         {
-          ...(providedToken ? { mercadoPagoToken: providedToken } : {}),
+          ...(providedToken ? { mercadoPagoToken: providedToken, mercadoPagoAuthType: 'manual' } : {}),
           mercadoPagoAccountId: resolvedAccountId,
           updatedAt: new Date().toISOString()
         },

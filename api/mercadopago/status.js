@@ -12,9 +12,11 @@ export default async function handler(req, res) {
     const data = snap.exists ? snap.data() : null;
     return res.status(200).json({
       connected: Boolean(data?.mercadoPagoToken),
-      defaultAccountId: data?.mercadoPagoAccountId || ''
+      defaultAccountId: data?.mercadoPagoAccountId || '',
+      authType: data?.mercadoPagoAuthType || 'manual',
+      oauthEnabled: Boolean(process.env.MP_CLIENT_ID && process.env.MP_CLIENT_SECRET)
     });
-  } catch (err) {
+  } catch {
     return res.status(500).json({ error: 'No se pudo verificar el estado de Mercado Pago.' });
   }
 }

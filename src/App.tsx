@@ -128,6 +128,20 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mp_connected') === '1') {
+      setStatusMsg('¡Mercado Pago conectado correctamente! Ya podés sincronizar tus movimientos.');
+      setMpConnected(true);
+      setActiveTab('inbox');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (params.get('mp_error')) {
+      setStatusMsg(`Error de Mercado Pago: ${params.get('mp_error')}`);
+      setActiveTab('inbox');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
     if (!user) {
       setMpConnected(false);
       return;
@@ -518,6 +532,45 @@ export default function App() {
     } finally {
       setBusy(false);
       e.target.value = '';
+    }
+  }
+
+  async function handleMercadoPagoOAuth() {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    setBusy(true);
+    try {
+      const idToken = await u.getIdToken();
+      const resp = await fetch('/api/mercadopago/oauth-start', {
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      const json = await resp.json();
+      if (!resp.ok) throw new Error(json.error || 'No se pudo iniciar OAuth con Mercado Pago.');
+      window.location.href = json.authUrl;
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Error conectando Mercado Pago.');
+      setBusy(false);
+    }
+  }
+
+  async function handleMercadoPagoDisconnect() {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    setBusy(true);
+    try {
+      const idToken = await u.getIdToken();
+      await fetch('/api/mercadopago/token', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      setMpConnected(false);
+      setMpEditingToken(false);
+      setMpToken('');
+      setStatusMsg('Mercado Pago desconectado.');
+    } catch {
+      setStatusMsg('No se pudo desconectar Mercado Pago.');
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -959,23 +1012,51 @@ export default function App() {
                   </div>
                   {mpConnected && !mpEditingToken ? (
                     <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 text-xs text-slate-400">
-                      <span>Token guardado en servidor</span>
+                      <span>Cuenta vinculada</span>
+                      <button
+                        type="button"
+                        onClick={handleMercadoPagoDisconnect}
+                        disabled={busy}
+                        className="text-rose-400 hover:underline font-medium"
+                      >
+                        Desconectar
+                      </button>
+                    </div>
+                  ) : !mpEditingToken ? (
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={handleMercadoPagoOAuth}
+                        disabled={busy}
+                        className="w-full py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold transition"
+                      >
+                        Conectar con Mercado Pago
+                      </button>
                       <button
                         type="button"
                         onClick={() => setMpEditingToken(true)}
-                        className="text-amber-400 hover:underline font-medium"
+                        className="w-full text-[11px] text-slate-400 hover:text-slate-200 underline"
                       >
-                        Cambiar
+                        o pegar Access Token manual
                       </button>
                     </div>
                   ) : (
-                    <input
-                      type="password"
-                      value={mpToken}
-                      onChange={(e) => setMpToken(e.target.value)}
-                      placeholder="Access Token (se guarda seguro)"
-                      className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs"
-                    />
+                    <div className="space-y-1.5">
+                      <input
+                        type="password"
+                        value={mpToken}
+                        onChange={(e) => setMpToken(e.target.value)}
+                        placeholder="Access Token (se guarda seguro)"
+                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setMpEditingToken(false)}
+                        className="text-[11px] text-slate-400 hover:text-slate-200 underline"
+                      >
+                        Volver a Conectar con Mercado Pago
+                      </button>
+                    </div>
                   )}
                   <select
                     value={mpAccountId}
