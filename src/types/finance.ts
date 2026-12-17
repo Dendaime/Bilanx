@@ -17,6 +17,7 @@ export interface Account {
   currency: CurrencyCode;
   institution?: string;
   initialBalance: number;
+  balanceCutoffDate?: string;
   cbuCvu?: string;
   alias?: string;
   creditLimit?: number;

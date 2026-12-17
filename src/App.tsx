@@ -99,10 +99,16 @@ export default function App() {
   const [accCurrency, setAccCurrency] = useState<CurrencyCode>('ARS');
   const [accInstitution, setAccInstitution] = useState('');
   const [accInitial, setAccInitial] = useState('0');
+  const [accCutoffDate, setAccCutoffDate] = useState('');
   const [accCbu, setAccCbu] = useState('');
   const [accAlias, setAccAlias] = useState('');
   const [accClosing, setAccClosing] = useState('25');
   const [accDue, setAccDue] = useState('5');
+
+  // Inline edit initial balance & cutoff date for existing accounts
+  const [editingAccId, setEditingAccId] = useState<string | null>(null);
+  const [editAccInitial, setEditAccInitial] = useState('0');
+  const [editAccCutoff, setEditAccCutoff] = useState('');
 
   // Mercado Pago sync state
   const [mpToken, setMpToken] = useState('');
@@ -272,6 +278,7 @@ export default function App() {
         currency: accCurrency,
         institution: accInstitution.trim(),
         initialBalance: Number(accInitial) || 0,
+        ...(accCutoffDate ? { balanceCutoffDate: accCutoffDate } : {}),
         cbuCvu: accCbu.replace(/\D/g, '').slice(0, 32),
         alias: accAlias.trim().toLowerCase().slice(0, 64),
         isArchived: false,
@@ -285,6 +292,7 @@ export default function App() {
       setAccName('');
       setAccInstitution('');
       setAccInitial('0');
+      setAccCutoffDate('');
       setAccCbu('');
       setAccAlias('');
       setStatusMsg('Cuenta creada correctamente.');
@@ -504,6 +512,22 @@ export default function App() {
       setStatusMsg(`Cuenta "${acc.name}" eliminada.`);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `accounts/${acc.id}`);
+    }
+  }
+
+  async function handleSaveAccountBalance(acc: Account) {
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'accounts', acc.id), {
+        initialBalance: Number(editAccInitial) || 0,
+        balanceCutoffDate: editAccCutoff.trim()
+      });
+      setEditingAccId(null);
+      setStatusMsg(`Saldo inicial y fecha de corte actualizados en "${acc.name}".`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `accounts/${acc.id}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1578,8 +1602,19 @@ export default function App() {
                     step="0.01"
                     value={accInitial}
                     onChange={(e) => setAccInitial(e.target.value)}
-                    placeholder="Saldo inicial"
+                    placeholder="Saldo al inicio"
                     className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] text-slate-400">
+                    Fecha de corte del saldo inicial (opcional, ej: 01/12/2026)
+                  </label>
+                  <input
+                    type="date"
+                    value={accCutoffDate}
+                    onChange={(e) => setAccCutoffDate(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -1633,29 +1668,82 @@ export default function App() {
                   {accounts.length === 0 ? (
                     <p className="text-xs text-slate-400">Todavía no creaste cuentas.</p>
                   ) : (
-                    <div className="space-y-2">
-                      {accounts.map((acc) => (
-                        <div
-                          key={acc.id}
-                          className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium truncate">{acc.name}</p>
-                            <p className="text-xs text-slate-400">
-                              {acc.institution || acc.type} · {acc.currency}
-                              {acc.alias ? ` · ${acc.alias}` : ''}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteAccount(acc)}
-                            className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 shrink-0"
-                            title="Eliminar cuenta"
+                    <div className="space-y-2.5">
+                      {accounts.map((acc) => {
+                        const isEditing = editingAccId === acc.id;
+                        return (
+                          <div
+                            key={acc.id}
+                            className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2"
                           >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      ))}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-sm font-medium truncate">{acc.name}</p>
+                                <p className="text-xs text-slate-400">
+                                  {acc.institution || acc.type} · {acc.currency}
+                                  {acc.balanceCutoffDate ? ` · Corte: ${acc.balanceCutoffDate}` : ''}
+                                </p>
+                                <p className="text-xs text-emerald-400/90 mt-0.5">
+                                  Saldo inicial: {formatMoney(acc.initialBalance || 0, acc.currency)}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingAccId(null);
+                                    } else {
+                                      setEditingAccId(acc.id);
+                                      setEditAccInitial(String(acc.initialBalance || 0));
+                                      setEditAccCutoff(acc.balanceCutoffDate || '');
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 font-medium"
+                                >
+                                  {isEditing ? 'Cancelar' : 'Saldo / Corte'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAccount(acc)}
+                                  className="p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
+                                  title="Eliminar cuenta"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {isEditing && (
+                              <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={editAccInitial}
+                                  onChange={(e) => setEditAccInitial(e.target.value)}
+                                  placeholder="Saldo inicial"
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                                />
+                                <input
+                                  type="date"
+                                  value={editAccCutoff}
+                                  onChange={(e) => setEditAccCutoff(e.target.value)}
+                                  title="Fecha de corte (ej: 01/12/2026)"
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleSaveAccountBalance(acc)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs"
+                                >
+                                  Guardar corte
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

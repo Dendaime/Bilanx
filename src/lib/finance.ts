@@ -37,8 +37,10 @@ export function formatTxSource(source: Transaction['source']): string {
 
 export function computeAccountBalance(account: Account, transactions: Transaction[]): number {
   let balance = account.initialBalance || 0;
+  const cutoff = account.balanceCutoffDate || '';
   for (const tx of transactions) {
     if (tx.status !== 'confirmed') continue;
+    if (cutoff && tx.occurredAt.slice(0, 10) < cutoff) continue;
     if (tx.accountId === account.id) {
       if (tx.type === 'income') balance += tx.amount;
       if (tx.type === 'expense' || tx.type === 'transfer') balance -= tx.amount;

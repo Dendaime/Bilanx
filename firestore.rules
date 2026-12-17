@@ -39,7 +39,7 @@ service cloud.firestore {
     function isValidAccount(data) {
       return data.keys().hasAll(['ownerId', 'name', 'type', 'currency', 'initialBalance', 'isArchived', 'createdAt'])
         && data.keys().hasOnly([
-          'ownerId', 'name', 'type', 'currency', 'institution', 'initialBalance',
+          'ownerId', 'name', 'type', 'currency', 'institution', 'initialBalance', 'balanceCutoffDate',
           'cbuCvu', 'alias', 'creditLimit', 'closingDay', 'dueDay', 'color', 'isArchived', 'createdAt'
         ])
         && data.ownerId is string && data.ownerId.size() <= 128
@@ -50,6 +50,7 @@ service cloud.firestore {
         && data.isArchived is bool
         && data.createdAt is string && data.createdAt.size() <= 40
         && isOptString(data, 'institution', 80)
+        && isOptString(data, 'balanceCutoffDate', 10)
         && isOptString(data, 'cbuCvu', 32)
         && isOptString(data, 'alias', 64)
         && isOptString(data, 'color', 16)
