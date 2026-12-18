@@ -944,9 +944,11 @@ export default function App() {
       <aside className="hidden md:flex md:w-64 md:flex-col border-r border-slate-800 bg-slate-900/60 p-4 justify-between">
         <div>
           <div className="flex items-center gap-3 px-2 py-3 mb-6">
-            <div className="h-9 w-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center font-bold text-emerald-400">
-              B
-            </div>
+            <img
+              src="/icon.png"
+              alt="Bilanx"
+              className="h-9 w-9 rounded-xl bg-white p-1 object-contain shadow-sm"
+            />
             <div>
               <h1 className="font-bold text-lg tracking-tight">Bilanx</h1>
               <p className="text-xs text-slate-400">Finanzas personales</p>
@@ -1008,9 +1010,11 @@ export default function App() {
       <main className="flex-1 safe-main-pb md:pb-8 overflow-y-auto">
         <header className="sticky top-0 z-20 backdrop-blur-xl bg-slate-950/85 border-b border-slate-800/90 px-4 md:px-8 pb-3 safe-top flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <span className="md:hidden h-8 w-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center font-bold text-emerald-400 text-sm">
-              B
-            </span>
+            <img
+              src="/icon.png"
+              alt="Bilanx"
+              className="md:hidden h-8 w-8 rounded-lg bg-white p-0.5 object-contain shadow-sm"
+            />
             <h2 className="text-base md:text-lg font-semibold capitalize">
               {navItems.find((n) => n.id === activeTab)?.label}
             </h2>

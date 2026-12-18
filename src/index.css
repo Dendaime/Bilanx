@@ -1,5 +1,19 @@
 @import "tailwindcss";
 
+@theme {
+  /* Gama de verdes profundos / forest / sage para toda la plataforma Bilanx */
+  --color-slate-950: #040d0a;
+  --color-slate-900: #091913;
+  --color-slate-800: #132e23;
+  --color-slate-700: #1e4234;
+  --color-slate-600: #2f5e4b;
+  --color-slate-500: #6b8f7f;
+  --color-slate-400: #90b2a2;
+  --color-slate-300: #b8d3c6;
+  --color-slate-200: #d9ece3;
+  --color-slate-100: #eef7f3;
+}
+
 @layer base {
   html {
     color-scheme: dark;
@@ -10,15 +24,15 @@
 
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", Roboto, sans-serif;
-    background-color: #020617;
-    color: #f1f5f9;
+    background-color: #040d0a;
+    color: #eef7f3;
   }
 
   select {
     appearance: none;
     -webkit-appearance: none;
     -moz-appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2390b2a2' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.65rem center;
     background-size: 1rem;
@@ -27,16 +41,16 @@
   }
 
   select option {
-    background-color: #0f172a;
-    color: #f1f5f9;
+    background-color: #091913;
+    color: #eef7f3;
   }
 
   input:focus,
   select:focus,
   textarea:focus {
     outline: none;
-    border-color: rgba(16, 185, 129, 0.6) !important;
-    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+    border-color: rgba(16, 185, 129, 0.65) !important;
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
   }
 
   /* Evita el auto-zoom de Safari en iOS al enfocar inputs/selects */

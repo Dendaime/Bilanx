@@ -1,5 +1,5 @@
-const CACHE_NAME = 'bilanx-v1';
-const APP_SHELL = ['/', '/manifest.json', '/icon.svg'];
+const CACHE_NAME = 'bilanx-v2';
+const APP_SHELL = ['/', '/manifest.json', '/icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
