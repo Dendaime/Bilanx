@@ -914,46 +914,49 @@ export default function App() {
     const selectedTxs = transactions.filter((t) => nettingSelectedIds.includes(t.id));
     if (selectedTxs.length === 0) return;
 
-    const isSourceExpense = nettingTx.type === 'expense';
-    const primaryExpense = isSourceExpense ? nettingTx : selectedTxs[0];
-    const offsets = isSourceExpense ? selectedTxs : [nettingTx];
+    const allTxs = [nettingTx, ...selectedTxs];
+    const signedVal = (t: Transaction) => (t.type === 'expense' ? -t.amount : t.amount);
+    const signedTotal = Number(allTxs.reduce((acc, t) => acc + signedVal(t), 0).toFixed(2));
+    const allSameType = allTxs.every(
+      (t) => (t.type === 'expense') === (nettingTx.type === 'expense')
+    );
 
-    if (!primaryExpense || primaryExpense.type !== 'expense') {
-      setStatusMsg('Seleccioná un gasto para netear.');
-      return;
-    }
+    const breakdown = allTxs
+      .map((t, idx) => {
+        const isSameSignAsFirst = (t.type === 'expense') === (nettingTx.type === 'expense');
+        const op = idx === 0 ? '' : isSameSignAsFirst ? ' + ' : ' − ';
+        return `${op}${t.description} (${formatMoney(t.amount, t.currency)})`;
+      })
+      .join('');
+    const prefix = allSameType ? 'Agrupado' : 'Neteado';
+    const netNote = `${prefix}: ${breakdown}`;
 
-    const totalOffset = offsets.reduce((acc, o) => acc + o.amount, 0);
-    const diff = Number((primaryExpense.amount - totalOffset).toFixed(2));
-    const offsetDetails = offsets
-      .map((o) => `${formatMoney(o.amount, o.currency)} (${o.description})`)
-      .join(' + ');
-    const netNote = `Neteado: original ${formatMoney(primaryExpense.amount, primaryExpense.currency)} - ${offsetDetails}`;
-    const mergedNotes = [primaryExpense.notes, netNote].filter(Boolean).join(' · ').slice(0, 300);
+    // Si hay un gasto confirmado entre los seleccionados y el actual es un reintegro pendiente, conservar el gasto confirmado
+    const primaryTarget =
+      nettingTx.type !== 'expense' && selectedTxs.length === 1 && selectedTxs[0].type === 'expense'
+        ? selectedTxs[0]
+        : nettingTx;
+    const toDelete = allTxs.filter((t) => t.id !== primaryTarget.id);
+    const mergedNotes = [primaryTarget.notes, netNote].filter(Boolean).join(' · ').slice(0, 300);
 
     setBusy(true);
     try {
       const batch = writeBatch(db);
-      const primaryRef = doc(db, 'transactions', primaryExpense.id);
-      if (Math.abs(diff) <= 0.01) {
+      const primaryRef = doc(db, 'transactions', primaryTarget.id);
+      if (Math.abs(signedTotal) <= 0.01) {
         batch.delete(primaryRef);
-      } else if (diff < -0.01) {
-        // Reintegro mayor al gasto: queda saldo a favor como Ingreso pendiente para categorizar
-        batch.update(primaryRef, {
-          type: 'income',
-          status: 'pending',
-          amount: Math.abs(diff),
-          categoryId: '',
-          notes: mergedNotes
-        });
       } else {
+        const finalType: TransactionType = signedTotal < 0 ? 'expense' : 'income';
+        const flippedToIncome = primaryTarget.type === 'expense' && finalType === 'income';
         batch.update(primaryRef, {
-          amount: diff,
+          type: finalType,
+          ...(flippedToIncome ? { status: 'pending', categoryId: '' } : {}),
+          amount: Math.abs(signedTotal),
           notes: mergedNotes
         });
       }
-      for (const o of offsets) {
-        batch.delete(doc(db, 'transactions', o.id));
+      for (const d of toDelete) {
+        batch.delete(doc(db, 'transactions', d.id));
       }
       await batch.commit();
 
@@ -961,11 +964,9 @@ export default function App() {
       setNettingSelectedIds([]);
       setNettingSearch('');
       setStatusMsg(
-        Math.abs(diff) <= 0.01
-          ? `Neteo completo: "${primaryExpense.description}" quedó en $0 y se eliminaron los movimientos compensados.`
-          : diff < -0.01
-            ? `Neteo con saldo a favor: quedó un Ingreso de ${formatMoney(Math.abs(diff), primaryExpense.currency)} en tu Bandeja para categorizar.`
-            : `Neteo aplicado: "${primaryExpense.description}" actualizado a ${formatMoney(diff, primaryExpense.currency)} (${offsets.length} movimiento(s) absorbido(s)).`
+        Math.abs(signedTotal) <= 0.01
+          ? `Compensación completa: "${primaryTarget.description}" quedó en $0 y se eliminaron los movimientos.`
+          : `${prefix} aplicado: "${primaryTarget.description}" quedó en ${formatMoney(Math.abs(signedTotal), primaryTarget.currency)} (${toDelete.length} movimiento(s) integrado(s)).`
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
@@ -3892,18 +3893,13 @@ export default function App() {
           </div>
         </div>
       )}
-      {/* Modal buscador para Vincular / Netear movimientos (en Bandeja o Confirmados) */}
+      {/* Modal buscador para Vincular / Agrupar / Netear movimientos (en Bandeja o Confirmados) */}
       {nettingTx && (() => {
-        const isSourceExpense = nettingTx.type === 'expense';
         const q = nettingSearch.trim().toLowerCase();
         const candidates = transactions.filter((t) => {
           if (t.id === nettingTx.id) return false;
           if (t.currency !== nettingTx.currency) return false;
-          if (isSourceExpense) {
-            if (t.type !== 'income' && t.type !== 'refund') return false;
-          } else {
-            if (t.type !== 'expense') return false;
-          }
+          if (t.type === 'transfer') return false;
           if (nettingStatusFilter !== 'all' && t.status !== nettingStatusFilter) return false;
           if (q) {
             const hay = `${t.description} ${t.merchant || ''} ${t.amount} ${t.occurredAt.slice(0, 10)}`.toLowerCase();
@@ -3913,13 +3909,12 @@ export default function App() {
         });
 
         const selectedTxs = transactions.filter((t) => nettingSelectedIds.includes(t.id));
-        const previewPrimary = isSourceExpense ? nettingTx : selectedTxs[0];
-        const previewOffsetTotal = isSourceExpense
-          ? selectedTxs.reduce((s, t) => s + t.amount, 0)
-          : nettingTx.amount;
-        const previewDiff = previewPrimary
-          ? Number((previewPrimary.amount - previewOffsetTotal).toFixed(2))
-          : null;
+        const allTxs = [nettingTx, ...selectedTxs];
+        const signedVal = (t: Transaction) => (t.type === 'expense' ? -t.amount : t.amount);
+        const signedTotal = Number(allTxs.reduce((acc, t) => acc + signedVal(t), 0).toFixed(2));
+        const allSameType = allTxs.every(
+          (t) => (t.type === 'expense') === (nettingTx.type === 'expense')
+        );
 
         return (
           <div
@@ -3934,12 +3929,10 @@ export default function App() {
                 <div className="min-w-0">
                   <h3 className="font-semibold text-base flex items-center gap-2">
                     <Link2 className="h-4 w-4 text-amber-300 shrink-0" />
-                    Vincular y netear movimiento
+                    Vincular movimientos (agrupar o netear)
                   </h3>
                   <p className="text-xs text-slate-400 truncate mt-0.5">
-                    {isSourceExpense
-                      ? `Elegí uno o más reintegros/transferencias para descontar de "${nettingTx.description}" (${formatMoney(nettingTx.amount, nettingTx.currency)}).`
-                      : `Elegí el gasto al que pertenece este reintegro de ${formatMoney(nettingTx.amount, nettingTx.currency)} ("${nettingTx.description}").`}
+                    Base: <strong>{nettingTx.description}</strong> ({formatTxType(nettingTx.type)} · {formatMoney(nettingTx.amount, nettingTx.currency)}). Mismo tipo se suma; tipo opuesto se netea.
                   </p>
                 </div>
                 <button
@@ -3989,24 +3982,21 @@ export default function App() {
               <div className="flex-1 overflow-y-auto p-4 space-y-2">
                 {candidates.length === 0 ? (
                   <p className="text-sm text-slate-400 text-center py-8">
-                    No se encontraron movimientos {isSourceExpense ? 'de ingreso/reintegro' : 'de gasto'} en {nettingTx.currency} que coincidan.
+                    No se encontraron movimientos en {nettingTx.currency} que coincidan.
                   </p>
                 ) : (
                   candidates.map((c) => {
                     const checked = nettingSelectedIds.includes(c.id);
+                    const sameSign = (c.type === 'expense') === (nettingTx.type === 'expense');
                     return (
                       <button
                         key={c.id}
                         type="button"
-                        onClick={() => {
-                          if (isSourceExpense) {
-                            setNettingSelectedIds((prev) =>
-                              prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
-                            );
-                          } else {
-                            setNettingSelectedIds(checked ? [] : [c.id]);
-                          }
-                        }}
+                        onClick={() =>
+                          setNettingSelectedIds((prev) =>
+                            prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                          )
+                        }
                         className={`w-full text-left p-3 rounded-xl border transition flex items-center justify-between gap-3 ${
                           checked
                             ? 'bg-emerald-500/10 border-emerald-500/50'
@@ -4015,7 +4005,7 @@ export default function App() {
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <input
-                            type={isSourceExpense ? 'checkbox' : 'radio'}
+                            type="checkbox"
                             checked={checked}
                             readOnly
                             className="h-4 w-4 accent-emerald-500 shrink-0"
@@ -4034,6 +4024,9 @@ export default function App() {
                               >
                                 {c.status === 'confirmed' ? 'Confirmado' : 'En Bandeja'}
                               </span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 whitespace-nowrap">
+                                {sameSign ? '+ Suma' : '− Netea'} ({formatTxType(c.type)})
+                              </span>
                             </div>
                             <p className="text-[11px] text-slate-400">
                               {c.occurredAt.slice(0, 10)} · {accounts.find((a) => a.id === c.accountId)?.name || 'Cuenta'}
@@ -4050,24 +4043,22 @@ export default function App() {
               </div>
 
               <div className="p-4 border-t border-slate-800 bg-slate-950/60 space-y-3">
-                {previewPrimary && selectedTxs.length > 0 && previewDiff !== null && (
+                {selectedTxs.length > 0 && (
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 space-y-0.5">
-                    {Math.abs(previewDiff) <= 0.01 ? (
+                    {Math.abs(signedTotal) <= 0.01 ? (
                       <p className="font-semibold">
-                        Resultado del neteo: se compensan exactamente en <span className="text-emerald-300">$0,00</span> y ambos se eliminan.
-                      </p>
-                    ) : previewDiff < -0.01 ? (
-                      <p className="font-semibold">
-                        Resultado del neteo: queda un <span className="text-emerald-300">Ingreso a favor de +{formatMoney(Math.abs(previewDiff), previewPrimary.currency)}</span> en tu Bandeja para categorizar.
+                        Resultado: se compensan en <span className="text-emerald-300">$0,00</span> y se eliminan todos.
                       </p>
                     ) : (
                       <p className="font-semibold">
-                        Resultado del neteo: {previewPrimary.description} pasará a{' '}
-                        <span className="text-emerald-300">{formatMoney(previewDiff, previewPrimary.currency)}</span>
+                        Resultado ({allSameType ? 'Agrupado en 1 línea' : 'Neteado'}):{' '}
+                        <span className="text-emerald-300">
+                          {signedTotal < 0 ? 'Gasto' : 'Ingreso'} de {formatMoney(Math.abs(signedTotal), nettingTx.currency)}
+                        </span>
                       </p>
                     )}
                     <p className="text-emerald-200/80">
-                      Original {formatMoney(previewPrimary.amount, previewPrimary.currency)} − {formatMoney(previewOffsetTotal, previewPrimary.currency)} con nota automática.
+                      Se integrarán {allTxs.length} movimientos en una sola línea con el detalle completo en Observaciones.
                     </p>
                   </div>
                 )}
@@ -4085,7 +4076,7 @@ export default function App() {
                     onClick={handleApplyNetting}
                     className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
                   >
-                    Aplicar neteo
+                    Aplicar vinculación
                   </button>
                 </div>
               </div>
