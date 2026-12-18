@@ -107,7 +107,7 @@ service cloud.firestore {
           'operationNumber', 'counterpartyCbuCvu', 'counterpartyAlias', 'hasReceipt', 'createdAt'
         ])
         && data.ownerId is string && data.ownerId.size() <= 128
-        && data.type in ['income', 'expense', 'transfer']
+        && data.type in ['income', 'expense', 'transfer', 'refund']
         && data.status in ['pending', 'confirmed']
         && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
         && data.amount is number && data.amount > 0

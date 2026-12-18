@@ -133,6 +133,9 @@ export default function App() {
     field: 'account' | 'category';
   } | null>(null);
   const [inboxNotesDraft, setInboxNotesDraft] = useState('');
+  const [inboxAmountDraft, setInboxAmountDraft] = useState('');
+  const [inboxDescDraft, setInboxDescDraft] = useState('');
+  const [inboxTypeDraft, setInboxTypeDraft] = useState<TransactionType>('expense');
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
   const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
@@ -157,7 +160,7 @@ export default function App() {
 
   // Inbox search, filter & sort state
   const [inboxSearch, setInboxSearch] = useState('');
-  const [inboxTypeFilter, setInboxTypeFilter] = useState<'all' | 'expense' | 'income' | 'transfer'>('all');
+  const [inboxTypeFilter, setInboxTypeFilter] = useState<'all' | 'expense' | 'income' | 'transfer' | 'refund'>('all');
   const [inboxAccountFilter, setInboxAccountFilter] = useState('all');
   const [inboxDateField, setInboxDateField] = useState<'occurredAt' | 'createdAt'>('occurredAt');
   const [inboxDateFrom, setInboxDateFrom] = useState('');
@@ -828,6 +831,34 @@ export default function App() {
     }
   }
 
+  async function updatePendingDetails(
+    txId: string,
+    amountStr: string,
+    description: string,
+    type: TransactionType,
+    notes: string
+  ) {
+    const parsedAmount = Number(amountStr.replace(',', '.'));
+    if (!parsedAmount || parsedAmount <= 0 || Number.isNaN(parsedAmount)) {
+      setStatusMsg('Ingresá un monto válido mayor a 0.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'transactions', txId), {
+        amount: Number(parsedAmount.toFixed(2)),
+        description: description.trim().slice(0, 200) || 'Movimiento',
+        type,
+        notes: notes.trim().slice(0, 300)
+      });
+      setStatusMsg('Movimiento actualizado en Bandeja.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUpdateCategory(catId: string) {
     const name = editCatName.trim();
     if (!name) return;
@@ -1203,6 +1234,7 @@ export default function App() {
       if (ym !== currentMonth) continue;
       if (tx.type === 'income') res[tx.currency].income += tx.amount;
       if (tx.type === 'expense') res[tx.currency].expense += tx.amount;
+      if (tx.type === 'refund') res[tx.currency].expense = Math.max(0, res[tx.currency].expense - tx.amount);
     }
     return res;
   }, [confirmedTxs, currentMonth]);
@@ -1656,12 +1688,15 @@ export default function App() {
                   </div>
                   <select
                     value={inboxTypeFilter}
-                    onChange={(e) => setInboxTypeFilter(e.target.value as 'all' | 'expense' | 'income' | 'transfer')}
+                    onChange={(e) =>
+                      setInboxTypeFilter(e.target.value as 'all' | 'expense' | 'income' | 'transfer' | 'refund')
+                    }
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
                   >
                     <option value="all">Todos los tipos</option>
                     <option value="expense">Gastos</option>
                     <option value="income">Ingresos</option>
+                    <option value="refund">Reintegros</option>
                     <option value="transfer">Transferencias</option>
                   </select>
                   <select
@@ -1916,7 +1951,7 @@ export default function App() {
                               >
                                 <option value="">Sin categoría</option>
                                 {categories
-                                  .filter((c) => c.type === tx.type)
+                                  .filter((c) => c.type === (tx.type === 'income' ? 'income' : 'expense'))
                                   .map((c) => (
                                     <option key={c.id} value={c.id}>
                                       {c.name}
@@ -1958,6 +1993,9 @@ export default function App() {
                                     setExpandedInboxId(tx.id);
                                     setBridgeAccountId(otherAccounts[0]?.id || '');
                                     setInboxNotesDraft(tx.notes || '');
+                                    setInboxAmountDraft(String(tx.amount));
+                                    setInboxDescDraft(tx.description);
+                                    setInboxTypeDraft(tx.type);
                                   }
                                 }}
                                 className={`h-9 w-9 rounded-xl border flex items-center justify-center transition ${
@@ -1965,7 +2003,7 @@ export default function App() {
                                     ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
                                     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                                 }`}
-                                title="Más opciones (Observaciones / Confirmar + Regla / Transferir a...)"
+                                title="Más opciones (Editar monto / Tipo / Observaciones / Regla / Transferir)"
                                 aria-label="Más opciones"
                               >
                                 <Plus className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-45' : ''}`} />
@@ -1985,22 +2023,58 @@ export default function App() {
 
                         {isExpanded && (
                           <div className="pt-3 border-t border-slate-800/90 space-y-3">
-                            {/* Observaciones */}
+                            {/* Edición rápida de monto, descripción, tipo (incl. Reintegro) y observaciones */}
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                              <input
+                                type="text"
+                                value={inboxDescDraft}
+                                onChange={(e) => setInboxDescDraft(e.target.value)}
+                                placeholder="Descripción"
+                                className="sm:col-span-5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
+                              />
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={inboxAmountDraft}
+                                onChange={(e) => setInboxAmountDraft(e.target.value)}
+                                placeholder="Monto neto"
+                                className="sm:col-span-3 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
+                              />
+                              <select
+                                value={inboxTypeDraft}
+                                onChange={(e) => setInboxTypeDraft(e.target.value as TransactionType)}
+                                className="sm:col-span-4 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
+                              >
+                                <option value="expense">Gasto</option>
+                                <option value="income">Ingreso</option>
+                                <option value="refund">Reintegro / Devolución</option>
+                                {tx.type === 'transfer' && <option value="transfer">Transferencia</option>}
+                              </select>
+                            </div>
+
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                               <input
                                 type="text"
                                 value={inboxNotesDraft}
                                 onChange={(e) => setInboxNotesDraft(e.target.value)}
-                                placeholder="Agregar observaciones o notas para este movimiento..."
+                                placeholder="Observaciones (ej: Original $12.000 - devolución $11.000)"
                                 className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
                               />
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() => updatePendingNotes(tx.id, inboxNotesDraft)}
-                                className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs shrink-0"
+                                onClick={() =>
+                                  updatePendingDetails(
+                                    tx.id,
+                                    inboxAmountDraft,
+                                    inboxDescDraft,
+                                    inboxTypeDraft,
+                                    inboxNotesDraft
+                                  )
+                                }
+                                className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold text-xs shrink-0"
                               >
-                                Guardar observación
+                                Guardar cambios
                               </button>
                             </div>
 
@@ -3173,8 +3247,8 @@ export default function App() {
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              {(['expense', 'income', 'transfer'] as TransactionType[]).map((t) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['expense', 'income', 'refund', 'transfer'] as TransactionType[]).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -3185,7 +3259,13 @@ export default function App() {
                       : 'bg-slate-950 border-slate-800 text-slate-400'
                   }`}
                 >
-                  {t === 'expense' ? 'Gasto' : t === 'income' ? 'Ingreso' : 'Transferencia'}
+                  {t === 'expense'
+                    ? 'Gasto'
+                    : t === 'income'
+                      ? 'Ingreso'
+                      : t === 'refund'
+                        ? 'Reintegro'
+                        : 'Transferencia'}
                 </button>
               ))}
             </div>
@@ -3228,7 +3308,7 @@ export default function App() {
               >
                 <option value="">Categoría (opcional)...</option>
                 {categories
-                  .filter((c) => c.type === txType)
+                  .filter((c) => c.type === (txType === 'income' ? 'income' : 'expense'))
                   .map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}

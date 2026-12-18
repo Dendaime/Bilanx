@@ -1,6 +1,6 @@
 export type AccountType = 'cash' | 'bank' | 'wallet' | 'credit_card';
 export type CurrencyCode = 'ARS' | 'USD';
-export type TransactionType = 'income' | 'expense' | 'transfer';
+export type TransactionType = 'income' | 'expense' | 'transfer' | 'refund';
 export type TransactionStatus = 'pending' | 'confirmed';
 export type IngestionSource =
   | 'manual'

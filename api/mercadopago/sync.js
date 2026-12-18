@@ -267,13 +267,27 @@ export default async function handler(req, res) {
         const desc = String(descParts.join(' · ')).slice(0, 200);
         const categoryId = existingData?.categoryId || (await matchCategoryByRules(uid, desc, txType));
 
+        const grossAmount = Math.abs(Number(p.transaction_amount || 0));
+        const refundedAmount = Math.abs(Number(p.transaction_amount_refunded || 0));
+        const netAmount = Number(Math.max(0, grossAmount - refundedAmount).toFixed(2));
+        if (netAmount <= 0.01) {
+          skipped += 1;
+          continue;
+        }
+        const refundNote =
+          refundedAmount > 0
+            ? `Original $${grossAmount.toLocaleString('es-AR')} · Devolución $${refundedAmount.toLocaleString('es-AR')}`
+            : '';
+
         if (existingData) {
           await ref.set(
             {
               type: txType,
+              amount: netAmount,
               description: desc,
               merchant: String(counterpartyName || stmtDesc || primaryLabel || '').slice(0, 120),
-              ...(categoryId ? { categoryId } : {})
+              ...(categoryId ? { categoryId } : {}),
+              ...(refundNote && !existingData.notes ? { notes: refundNote } : {})
             },
             { merge: true }
           );
@@ -287,11 +301,12 @@ export default async function handler(req, res) {
           status: 'pending',
           accountId: resolvedAccountId,
           ...(categoryId ? { categoryId } : {}),
-          amount: Math.abs(Number(p.transaction_amount || 0)),
+          amount: netAmount,
           currency: p.currency_id === 'USD' ? 'USD' : 'ARS',
           occurredAt: p.date_approved || p.date_created || new Date().toISOString(),
           description: desc,
           merchant: String(counterpartyName || stmtDesc || primaryLabel || '').slice(0, 120),
+          ...(refundNote ? { notes: refundNote } : {}),
           source: 'mercadopago',
           externalId: String(p.id),
           idempotencyHash: docId,

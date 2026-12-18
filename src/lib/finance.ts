@@ -13,6 +13,7 @@ export function formatMoney(amount: number, currency: CurrencyCode): string {
 export function formatTxType(type: Transaction['type']): string {
   if (type === 'income') return 'Ingreso';
   if (type === 'transfer') return 'Transferencia';
+  if (type === 'refund') return 'Reintegro';
   return 'Gasto';
 }
 
@@ -42,7 +43,7 @@ export function computeAccountBalance(account: Account, transactions: Transactio
     if (tx.status !== 'confirmed') continue;
     if (cutoff && tx.occurredAt.slice(0, 10) < cutoff) continue;
     if (tx.accountId === account.id) {
-      if (tx.type === 'income') balance += tx.amount;
+      if (tx.type === 'income' || tx.type === 'refund') balance += tx.amount;
       if (tx.type === 'expense' || tx.type === 'transfer') balance -= tx.amount;
     }
     if (tx.destinationAccountId === account.id && tx.type === 'transfer') {
