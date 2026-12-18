@@ -4167,13 +4167,11 @@ export default function App() {
       {/* Modal de edición completa de movimiento */}
       {editingTx && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end md:items-center justify-center md:p-4"
-          onClick={() => setEditingTx(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end md:items-center justify-center md:p-6"
         >
           <form
             onSubmit={handleSaveEditTx}
-            onClick={(e) => e.stopPropagation()}
-            className="w-full md:max-w-lg rounded-t-3xl md:rounded-2xl bg-slate-900 border-t md:border border-slate-800 p-5 pb-8 md:pb-5 space-y-3 max-h-[92dvh] overflow-y-auto shadow-2xl"
+            className="w-full md:max-w-2xl rounded-t-3xl md:rounded-2xl bg-slate-900 border-t md:border border-slate-800 p-5 md:p-6 pb-8 md:pb-6 space-y-4 max-h-[94dvh] overflow-y-auto shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-base">Editar movimiento</h3>
@@ -4322,16 +4320,6 @@ export default function App() {
                 required
                 value={editTxDesc}
                 onChange={(e) => setEditTxDesc(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Comercio / Destinatario</label>
-              <input
-                type="text"
-                value={editTxMerchant}
-                onChange={(e) => setEditTxMerchant(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
               />
             </div>
