@@ -59,6 +59,16 @@
   }
 
   /* Énfasis global al pasar el cursor sobre filas de tablas y cuadros/tarjetas */
+  table th:first-child,
+  table td:first-child {
+    padding-left: 0.75rem;
+  }
+
+  table th:last-child,
+  table td:last-child {
+    padding-right: 0.75rem;
+  }
+
   tbody tr {
     transition: background-color 150ms ease, box-shadow 150ms ease;
   }
