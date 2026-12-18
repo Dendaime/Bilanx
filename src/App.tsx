@@ -19,13 +19,13 @@ import {
   ArrowUpRight,
   Check,
   CreditCard,
-  Eye,
   FileSpreadsheet,
   Inbox,
   LayoutDashboard,
   LogIn,
   LogOut,
   Plus,
+  Receipt,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -132,6 +132,8 @@ export default function App() {
     dataUrl: string;
   } | null>(null);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
+  const [expandedInboxId, setExpandedInboxId] = useState<string | null>(null);
+  const [bridgeAccountId, setBridgeAccountId] = useState('');
 
   // Mercado Pago sync state
   const [mpToken, setMpToken] = useState('');
@@ -454,9 +456,52 @@ export default function App() {
           createdAt: new Date().toISOString()
         });
       }
+      setExpandedInboxId(null);
       setStatusMsg('Movimiento confirmado.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `transactions/${tx.id}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function confirmWithBridgeTransfer(tx: Transaction, otherAccountId: string) {
+    if (!user || !otherAccountId || otherAccountId === tx.accountId) return;
+    setBusy(true);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'transactions', tx.id), { status: 'confirmed' });
+
+      const txAcc = accounts.find((a) => a.id === tx.accountId);
+      const otherAcc = accounts.find((a) => a.id === otherAccountId);
+      const isIncome = tx.type === 'income';
+      const fromId = isIncome ? tx.accountId : otherAccountId;
+      const toId = isIncome ? otherAccountId : tx.accountId;
+      const fromName = isIncome ? txAcc?.name || 'Origen' : otherAcc?.name || 'Origen';
+      const toName = isIncome ? otherAcc?.name || 'Destino' : txAcc?.name || 'Destino';
+
+      const transferRef = doc(collection(db, 'transactions'));
+      batch.set(transferRef, {
+        ownerId: user.uid,
+        type: 'transfer',
+        status: 'confirmed',
+        accountId: fromId,
+        destinationAccountId: toId,
+        amount: tx.amount,
+        currency: tx.currency,
+        ...(tx.exchangeRate ? { exchangeRate: tx.exchangeRate } : {}),
+        occurredAt: tx.occurredAt,
+        description: `${isIncome ? 'Transferencia' : 'Fondeo'} ${fromName} → ${toName}`.slice(0, 200),
+        source: 'manual',
+        createdAt: new Date().toISOString()
+      });
+
+      await batch.commit();
+      setExpandedInboxId(null);
+      setBridgeAccountId('');
+      setStatusMsg(`Confirmado y transferido (${fromName} → ${toName}).`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'transactions');
     } finally {
       setBusy(false);
     }
@@ -1430,106 +1475,179 @@ export default function App() {
                   <div className="space-y-3">
                     {pendingTxs.map((tx) => {
                       const isSelected = selectedPendingIds.includes(tx.id);
+                      const isExpanded = expandedInboxId === tx.id;
+                      const otherAccounts = accounts.filter((a) => a.id !== tx.accountId);
                       return (
                       <div
                         key={tx.id}
-                        className={`p-4 rounded-xl bg-slate-950/70 border transition flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                        className={`p-4 rounded-xl bg-slate-950/70 border transition space-y-3 ${
                           isSelected ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-slate-800'
                         }`}
                       >
-                        <div className="flex items-start gap-3">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelectPending(tx.id)}
-                            className="mt-1 h-4 w-4 accent-emerald-500 rounded cursor-pointer shrink-0"
-                            aria-label={`Seleccionar ${tx.description}`}
-                          />
-                          <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                              {formatTxSource(tx.source)}
-                            </span>
-                            <span className="text-xs text-slate-400">{tx.occurredAt.slice(0, 10)}</span>
-                            <span
-                              className={`text-xs font-semibold ${
-                                tx.type === 'income'
-                                  ? 'text-emerald-400'
-                                  : tx.type === 'transfer'
-                                    ? 'text-sky-400'
-                                    : 'text-rose-400'
-                              }`}
-                            >
-                              {formatTxType(tx.type)}
-                            </span>
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="flex items-start gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleSelectPending(tx.id)}
+                              className="mt-1 h-4 w-4 accent-emerald-500 rounded cursor-pointer shrink-0"
+                              aria-label={`Seleccionar ${tx.description}`}
+                            />
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 whitespace-nowrap">
+                                  {formatTxSource(tx.source)}
+                                </span>
+                                <span className="text-xs text-slate-400 whitespace-nowrap">
+                                  {tx.occurredAt.slice(0, 10)}
+                                </span>
+                                <span
+                                  className={`text-xs font-semibold whitespace-nowrap ${
+                                    tx.type === 'income'
+                                      ? 'text-emerald-400'
+                                      : tx.type === 'transfer'
+                                        ? 'text-sky-400'
+                                        : 'text-rose-400'
+                                  }`}
+                                >
+                                  {formatTxType(tx.type)}
+                                </span>
+                              </div>
+                              <p className="font-medium text-sm text-slate-100 truncate">{tx.description}</p>
+                              <p className="text-lg font-bold text-slate-100">
+                                {formatMoney(tx.amount, tx.currency)}
+                              </p>
+                            </div>
                           </div>
-                          <p className="font-medium text-sm">{tx.description}</p>
-                          <p className="text-lg font-bold text-slate-100">
-                            {formatMoney(tx.amount, tx.currency)}
-                          </p>
+
+                          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                            <select
+                              value={tx.accountId}
+                              onChange={(e) => updatePendingAccount(tx.id, e.target.value)}
+                              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[150px]"
+                              title="Cuenta asignada"
+                            >
+                              {accounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name}
+                                </option>
+                              ))}
+                            </select>
+                            {tx.type !== 'transfer' && (
+                              <select
+                                value={tx.categoryId || ''}
+                                onChange={(e) => updatePendingCategory(tx.id, e.target.value)}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[170px]"
+                                title="Categoría"
+                              >
+                                <option value="">Sin categoría</option>
+                                {categories
+                                  .filter((c) => c.type === tx.type)
+                                  .map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                      {c.name}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
+
+                            <div className="flex items-center gap-1.5 ml-auto sm:ml-0">
+                              {tx.hasReceipt && (
+                                <button
+                                  type="button"
+                                  disabled={loadingReceipt}
+                                  onClick={() => handleViewReceipt(tx)}
+                                  className="h-9 w-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 flex items-center justify-center transition"
+                                  title="Ver comprobante"
+                                  aria-label="Ver comprobante"
+                                >
+                                  <Receipt className="h-4 w-4" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => confirmPendingTx(tx, false)}
+                                className="h-9 w-9 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center transition"
+                                title="Confirmar"
+                                aria-label="Confirmar"
+                              >
+                                <Check className="h-4 w-4 stroke-[2.5]" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isExpanded) {
+                                    setExpandedInboxId(null);
+                                  } else {
+                                    setExpandedInboxId(tx.id);
+                                    setBridgeAccountId(otherAccounts[0]?.id || '');
+                                  }
+                                }}
+                                className={`h-9 w-9 rounded-xl border flex items-center justify-center transition ${
+                                  isExpanded
+                                    ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                }`}
+                                title="Más opciones (Confirmar + Regla / Transferir a...)"
+                                aria-label="Más opciones"
+                              >
+                                <Plus className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-45' : ''}`} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTx(tx.id)}
+                                className="h-9 w-9 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-slate-800 flex items-center justify-center transition"
+                                title="Eliminar"
+                                aria-label="Eliminar"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          <select
-                            value={tx.accountId}
-                            onChange={(e) => updatePendingAccount(tx.id, e.target.value)}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
-                            title="Cuenta asignada"
-                          >
-                            {accounts.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name}
-                              </option>
-                            ))}
-                          </select>
-                          {tx.type !== 'transfer' && (
-                            <select
-                              value={tx.categoryId || ''}
-                              onChange={(e) => updatePendingCategory(tx.id, e.target.value)}
-                              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs"
-                            >
-                              <option value="">Sin categoría</option>
-                              {categories
-                                .filter((c) => c.type === tx.type)
-                                .map((c) => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                            </select>
-                          )}
-                          {tx.hasReceipt && (
+                        {isExpanded && (
+                          <div className="pt-3 border-t border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <button
                               type="button"
-                              disabled={loadingReceipt}
-                              onClick={() => handleViewReceipt(tx)}
-                              className="px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-medium flex items-center gap-1"
-                              title="Ver comprobante adjunto"
+                              disabled={busy}
+                              onClick={() => confirmPendingTx(tx, true)}
+                              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-medium text-xs flex items-center justify-center gap-1.5 shrink-0"
                             >
-                              <Eye className="h-3.5 w-3.5" /> Comprobante
+                              <Sparkles className="h-3.5 w-3.5" />
+                              Confirmar + Recordar regla
                             </button>
-                          )}
-                          <button
-                            onClick={() => confirmPendingTx(tx, true)}
-                            className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1"
-                            title="Confirmar y recordar regla para este comercio"
-                          >
-                            <Check className="h-3.5 w-3.5" /> Confirmar + Regla
-                          </button>
-                          <button
-                            onClick={() => confirmPendingTx(tx, false)}
-                            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
-                          >
-                            Confirmar
-                          </button>
-                          <button
-                            onClick={() => handleDeleteTx(tx.id)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
+
+                            {tx.type !== 'transfer' && otherAccounts.length > 0 && (
+                              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 sm:justify-end">
+                                <span className="text-xs text-slate-400 whitespace-nowrap">
+                                  {tx.type === 'income' ? 'Y transferir a:' : 'Fondeado desde:'}
+                                </span>
+                                <select
+                                  value={bridgeAccountId}
+                                  onChange={(e) => setBridgeAccountId(e.target.value)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs min-w-[140px]"
+                                >
+                                  {otherAccounts.map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      {a.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={busy || !bridgeAccountId}
+                                  onClick={() => confirmWithBridgeTransfer(tx, bridgeAccountId)}
+                                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                                >
+                                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                                  Confirmar y transferir
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                       );
                     })}
@@ -1652,11 +1770,11 @@ export default function App() {
                             type="button"
                             disabled={loadingReceipt}
                             onClick={() => handleViewReceipt(tx)}
-                            className="p-2 rounded-lg text-sky-400 active:bg-slate-800"
+                            className="p-2 rounded-lg text-emerald-300 active:bg-slate-800"
                             aria-label="Ver comprobante"
                             title="Ver comprobante"
                           >
-                            <Eye className="h-4 w-4" />
+                            <Receipt className="h-4 w-4" />
                           </button>
                         )}
                         <button
@@ -1713,10 +1831,10 @@ export default function App() {
                               type="button"
                               disabled={loadingReceipt}
                               onClick={() => handleViewReceipt(tx)}
-                              className="p-1.5 text-sky-400 hover:text-sky-300 mr-1"
+                              className="p-1.5 text-emerald-300 hover:text-emerald-200 mr-1"
                               title="Ver comprobante"
                             >
-                              <Eye className="h-4 w-4 inline" />
+                              <Receipt className="h-4 w-4 inline" />
                             </button>
                           )}
                           <button
