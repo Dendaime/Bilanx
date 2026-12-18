@@ -938,6 +938,30 @@ export default function App() {
     }
   }
 
+  async function handleFix2024To2026() {
+    const targets = transactions.filter((t) => t.occurredAt.startsWith('2024-'));
+    if (targets.length === 0) return;
+    setBusy(true);
+    try {
+      const batch = writeBatch(db);
+      for (const t of targets) {
+        const updateData: Record<string, unknown> = {
+          occurredAt: `2026${t.occurredAt.slice(4)}`
+        };
+        if (t.statementMonth?.startsWith('2024-')) {
+          updateData.statementMonth = `2026${t.statementMonth.slice(4)}`;
+        }
+        batch.update(doc(db, 'transactions', t.id), updateData);
+      }
+      await batch.commit();
+      setStatusMsg(`¡Listo! Se corrigieron ${targets.length} movimiento(s) de 2024 a 2026.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'transactions');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUpdateCategory(catId: string) {
     const name = editCatName.trim();
     if (!name) return;
@@ -2236,6 +2260,28 @@ export default function App() {
           {/* MOVIMIENTOS */}
           {activeTab === 'transactions' && (
             <section className="p-4 md:p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+              {transactions.some((t) => t.occurredAt.startsWith('2024-')) && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-200">
+                    <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                    <span>
+                      Tenés{' '}
+                      <strong>
+                        {transactions.filter((t) => t.occurredAt.startsWith('2024-')).length} movimiento(s)
+                      </strong>{' '}
+                      con año <strong>2024</strong> (entre Bandeja y Confirmados).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleFix2024To2026}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shrink-0 disabled:opacity-50"
+                  >
+                    Corregir todos a 2026
+                  </button>
+                </div>
+              )}
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between">
                   <h3 className="font-semibold">
