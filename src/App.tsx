@@ -1754,9 +1754,27 @@ export default function App() {
           )}
 
           {/* DASHBOARD */}
-          {activeTab === 'dashboard' && (
+          {activeTab === 'dashboard' && (() => {
+            const accountBalances = accounts.map((acc) => ({
+              acc,
+              bal: computeAccountBalance(acc, transactions)
+            }));
+            const consolidatedARS = accountBalances
+              .filter((x) => x.acc.currency === 'ARS')
+              .reduce((sum, x) => sum + x.bal, 0);
+            const consolidatedUSD = accountBalances
+              .filter((x) => x.acc.currency === 'USD')
+              .reduce((sum, x) => sum + x.bal, 0);
+            const targetMpAcc = accounts.find(
+              (a) =>
+                a.id === mpAccountId ||
+                a.name.toLowerCase().includes('mercado pago') ||
+                (a.institution || '').toLowerCase().includes('mercado pago')
+            );
+
+            return (
             <div className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
                   <p className="text-xs text-slate-400">Ingresos ({currentMonth}) ARS</p>
                   <p className="text-2xl font-bold text-emerald-400 mt-1">
@@ -1769,17 +1787,16 @@ export default function App() {
                     {formatMoney(monthlyMetrics.ARS.expense, 'ARS')}
                   </p>
                 </div>
-                <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-                  <p className="text-xs text-slate-400">Ingresos ({currentMonth}) USD</p>
-                  <p className="text-2xl font-bold text-emerald-400 mt-1">
-                    {formatMoney(monthlyMetrics.USD.income, 'USD')}
+                <div className="p-4 rounded-2xl bg-slate-900 border border-emerald-500/30">
+                  <p className="text-xs text-slate-400">Saldo consolidado actual</p>
+                  <p className={`text-2xl font-bold mt-1 ${consolidatedARS >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
+                    {formatMoney(consolidatedARS, 'ARS')}
                   </p>
-                </div>
-                <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-                  <p className="text-xs text-slate-400">Gastos ({currentMonth}) USD</p>
-                  <p className="text-2xl font-bold text-rose-400 mt-1">
-                    {formatMoney(monthlyMetrics.USD.expense, 'USD')}
-                  </p>
+                  {Math.abs(consolidatedUSD) > 0.001 && (
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      USD: {formatMoney(consolidatedUSD, 'USD')}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1796,12 +1813,25 @@ export default function App() {
                   </div>
                   {accounts.length === 0 ? (
                     <p className="text-sm text-slate-400">
-                      Todavía no cargaste cuentas. Andá a <strong>Cuentas</strong> para agregar efectivo, bancos, billeteras o tarjetas.
+                      Todavía no cargaste cuentas. Andá a <strong>Parametrización</strong> para agregar efectivo, bancos, billeteras o tarjetas.
                     </p>
                   ) : (
                     <div className="space-y-3">
-                      {accounts.map((acc) => {
-                        const bal = computeAccountBalance(acc, transactions);
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-emerald-300">Saldo consolidado actual</p>
+                          {Math.abs(consolidatedUSD) > 0.001 && (
+                            <p className="text-[11px] text-slate-400">
+                              USD: {formatMoney(consolidatedUSD, 'USD')}
+                            </p>
+                          )}
+                        </div>
+                        <span className={`text-base font-bold ${consolidatedARS >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
+                          {formatMoney(consolidatedARS, 'ARS')}
+                        </span>
+                      </div>
+
+                      {accountBalances.map(({ acc, bal }) => {
                         const isMpAcc =
                           acc.id === mpAccountId ||
                           acc.name.toLowerCase().includes('mercado pago') ||
@@ -1823,6 +1853,25 @@ export default function App() {
                                 </p>
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
+                                {!isMpAcc && targetMpAcc && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTxType('transfer');
+                                      setTxAccountId(acc.id);
+                                      setTxDestAccountId(targetMpAcc.id);
+                                      setTxCurrency(acc.currency);
+                                      setTxDate(new Date().toISOString().slice(0, 10));
+                                      setTxDesc(`Transferencia a ${targetMpAcc.name}`);
+                                      setTxAmount(bal > 0 ? String(Number(bal.toFixed(2))) : '');
+                                      setShowTxModal(true);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[11px] font-semibold transition"
+                                    title={`Transferir desde ${acc.name} hacia ${targetMpAcc.name} con fecha de hoy`}
+                                  >
+                                    MP
+                                  </button>
+                                )}
                                 {isMpAcc && (
                                   <button
                                     type="button"
@@ -1927,7 +1976,8 @@ export default function App() {
                 </section>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* BANDEJA DE ENTRADA (DESPEJADA CON FILTROS Y ALERTA DE DUPLICADOS) */}
           {activeTab === 'inbox' && (
