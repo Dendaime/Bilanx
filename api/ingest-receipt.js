@@ -6,20 +6,52 @@ import {
   verifyRequestAuth
 } from './_firebaseAdmin.js';
 
+async function resolveRequestUid(req, res) {
+  const shortcutKey =
+    String(req.headers['x-bilanx-key'] || req.body?.apiKey || '').trim();
+  if (shortcutKey) {
+    const snap = await adminDb
+      .collection('shortcutKeys')
+      .where('key', '==', shortcutKey)
+      .limit(1)
+      .get();
+    if (snap.empty) {
+      res.status(401).json({ error: 'Clave de atajo inválida o revocada.' });
+      return null;
+    }
+    return snap.docs[0].data()?.ownerId || snap.docs[0].id;
+  }
+
+  const user = await verifyRequestAuth(req, res);
+  return user ? user.uid : null;
+}
+
+function detectMimeType(cleanBase64, providedMime) {
+  const normalized = String(providedMime || '').trim().toLowerCase();
+  if (normalized && normalized.includes('/')) return normalized;
+  if (cleanBase64.startsWith('JVBERi0')) return 'application/pdf';
+  if (cleanBase64.startsWith('iVBORw0KGgo')) return 'image/png';
+  if (cleanBase64.startsWith('UklGR')) return 'image/webp';
+  return 'image/jpeg';
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
-  const user = await verifyRequestAuth(req, res);
-  if (!user) return;
+  const uid = await resolveRequestUid(req, res);
+  if (!uid) return;
 
   try {
-    const uid = user.uid;
-    const { imageBase64, mimeType, defaultAccountId } = req.body || {};
+    const { imageBase64: rawBase64, mimeType: rawMimeType, defaultAccountId } = req.body || {};
+    const imageBase64 = String(rawBase64 || '')
+      .replace(/^data:[^;]+;base64,/i, '')
+      .replace(/\s+/g, '');
 
-    if (!imageBase64 || !mimeType) {
-      return res.status(400).json({ error: 'Debés enviar imageBase64 y mimeType.' });
+    if (!imageBase64) {
+      return res.status(400).json({ error: 'Debés enviar imageBase64 con el comprobante.' });
     }
+    const mimeType = detectMimeType(imageBase64, rawMimeType);
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -138,7 +170,12 @@ export default async function handler(req, res) {
     const existing = await docRef.get();
 
     if (existing.exists) {
-      return res.status(200).json({ deduplicated: true, id: docId, transaction: existing.data() });
+      return res.status(200).json({
+        deduplicated: true,
+        id: docId,
+        transaction: existing.data(),
+        summary: 'Este comprobante ya estaba cargado en Bilanx.'
+      });
     }
 
     const canStoreReceipt = typeof imageBase64 === 'string' && imageBase64.length <= 900000;
@@ -174,7 +211,11 @@ export default async function handler(req, res) {
         createdAt: new Date().toISOString()
       });
     }
-    return res.status(201).json({ deduplicated: false, id: docId, transaction: txData });
+    const tipoLabel =
+      txType === 'income' ? 'Ingreso' : txType === 'transfer' ? 'Transferencia' : 'Gasto';
+    const currPrefix = txData.currency === 'USD' ? 'US$' : '$';
+    const summary = `${tipoLabel} de ${currPrefix}${amount.toLocaleString('es-AR')} (${txData.description}) enviado a tu Bandeja.`;
+    return res.status(201).json({ deduplicated: false, id: docId, transaction: txData, summary });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Error interno en ingesta.' });
   }

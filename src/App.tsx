@@ -135,6 +135,12 @@ export default function App() {
   const [expandedInboxId, setExpandedInboxId] = useState<string | null>(null);
   const [bridgeAccountId, setBridgeAccountId] = useState('');
 
+  // iOS Shortcut key state
+  const [shortcutKey, setShortcutKey] = useState('');
+  const [shortcutOpen, setShortcutOpen] = useState(false);
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const [copiedField, setCopiedField] = useState<'url' | 'key' | null>(null);
+
   // Mercado Pago sync state
   const [mpToken, setMpToken] = useState('');
   const [mpAccountId, setMpAccountId] = useState('');
@@ -202,6 +208,55 @@ export default function App() {
       cancelled = true;
     };
   }, [user]);
+
+  async function loadShortcutKey() {
+    if (!user) return;
+    setShortcutBusy(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/shortcut-key', {
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      const data = await res.json();
+      if (res.ok && data.key) {
+        setShortcutKey(data.key);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setShortcutBusy(false);
+    }
+  }
+
+  async function handleGenerateShortcutKey() {
+    if (!user) return;
+    setShortcutBusy(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/shortcut-key', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo generar la clave.');
+      setShortcutKey(data.key || '');
+      setStatusMsg('Clave de Atajo generada. Copiala y pegala en el Atajo de tu iPhone.');
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Error generando clave de Atajo.');
+    } finally {
+      setShortcutBusy(false);
+    }
+  }
+
+  async function copyShortcutValue(value: string, field: 'url' | 'key') {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch {
+      setStatusMsg('No se pudo copiar automáticamente. Copialo manualmente.');
+    }
+  }
 
   useEffect(() => {
     if (!user) {
@@ -1425,6 +1480,95 @@ export default function App() {
                   </p>
                 </form>
               </div>
+
+              <section className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !shortcutOpen;
+                    setShortcutOpen(next);
+                    if (next && !shortcutKey) void loadShortcutKey();
+                  }}
+                  className="w-full px-4 md:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Sparkles className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-100">
+                        Atajo de iPhone (Compartir comprobantes)
+                      </p>
+                      <p className="text-xs text-slate-400 truncate">
+                        Enviá capturas o PDFs directo a tu Bandeja desde el menú Compartir de iOS.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-xs font-medium text-emerald-300 shrink-0">
+                    {shortcutOpen ? 'Ocultar' : 'Configurar'}
+                  </span>
+                </button>
+
+                {shortcutOpen && (
+                  <div className="px-4 md:px-5 pb-4 pt-2 border-t border-slate-800 space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                        <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                          1. URL del Endpoint (POST)
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <code className="text-xs text-emerald-300 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800 truncate flex-1">
+                            {`${window.location.origin}/api/ingest-receipt`}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copyShortcutValue(`${window.location.origin}/api/ingest-receipt`, 'url')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 shrink-0"
+                          >
+                            {copiedField === 'url' ? '¡Copiada!' : 'Copiar'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                        <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                          2. Tu Clave Personal (Header: x-bilanx-key)
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <code className="text-xs text-amber-300 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800 truncate flex-1">
+                            {shortcutKey || 'Aún no generaste una clave'}
+                          </code>
+                          {shortcutKey && (
+                            <button
+                              type="button"
+                              onClick={() => copyShortcutValue(shortcutKey, 'key')}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 shrink-0"
+                            >
+                              {copiedField === 'key' ? '¡Copiada!' : 'Copiar'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={shortcutBusy}
+                            onClick={handleGenerateShortcutKey}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold shrink-0 disabled:opacity-50"
+                          >
+                            {shortcutKey ? 'Regenerar' : 'Generar'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-slate-300 bg-slate-950/50 border border-slate-800/80 rounded-xl p-3 space-y-1">
+                      <p className="font-semibold text-slate-200">Cómo armarlo en la app Atajos (iOS):</p>
+                      <p>1. Creá un atajo llamado <strong>Enviar a Bilanx</strong> y activá <strong>Mostrar en hoja para compartir</strong> (recibe Imágenes y PDFs).</p>
+                      <p>2. Agregá <strong>Codificar en Base64</strong> sobre <em>Entrada del atajo</em>.</p>
+                      <p>3. Agregá <strong>Obtener contenido de URL</strong> con la URL de arriba, método <strong>POST</strong>, encabezado <code className="text-emerald-300">x-bilanx-key</code> = tu clave, y cuerpo JSON con clave <code className="text-emerald-300">imageBase64</code> = <em>Codificado en Base64</em>.</p>
+                      <p>4. Agregá <strong>Obtener valor de diccionario</strong> (clave <code className="text-emerald-300">summary</code>) y luego <strong>Mostrar notificación</strong>.</p>
+                    </div>
+                  </div>
+                )}
+              </section>
 
               <section className="p-4 md:p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
