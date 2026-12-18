@@ -61,11 +61,16 @@ export default async function handler(req, res) {
       });
     }
 
+    const nowDate = new Date();
+    const currentYear = nowDate.getFullYear();
+    const todayIso = nowDate.toISOString().slice(0, 10);
+
     const prompt = `Analizá este comprobante financiero argentino (puede ser imagen o PDF) y devolvé ÚNICAMENTE un JSON válido sin markdown con esta estructura exacta:
 {
   "amount": number,
   "currency": "ARS" | "USD",
   "occurredAt": "ISO-8601 string",
+  "yearExplicit": boolean,
   "institution": "entidad origen",
   "merchant": "comercio o destinatario",
   "counterpartyCbuCvu": "solo digitos o vacio",
@@ -73,7 +78,8 @@ export default async function handler(req, res) {
   "operationNumber": "numero de operacion o vacio",
   "suggestedType": "expense" | "income" | "transfer",
   "description": "descripcion breve"
-}`;
+}
+REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}). Si el comprobante muestra día y mes SIN año explícito (por ejemplo "3/dic - 22:04" o "15 de diciembre"), debés usar el año ${currentYear} (o ${currentYear - 1} únicamente si esa fecha quedara en el futuro respecto a ${todayIso}) y devolver "yearExplicit": false. NUNCA uses 2023 o 2024 salvo que ese año aparezca escrito explícitamente en el comprobante (en cuyo caso devolvé "yearExplicit": true).`;
 
     const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -161,7 +167,11 @@ export default async function handler(req, res) {
       return res.status(422).json({ error: 'No se pudo detectar un monto válido en el comprobante.' });
     }
 
-    const occurredAt = extracted.occurredAt || new Date().toISOString();
+    let occurredAt = extracted.occurredAt || new Date().toISOString();
+    if (extracted.yearExplicit === false && typeof occurredAt === 'string' && /^\d{4}-/.test(occurredAt)) {
+      const candidate = `${currentYear}${occurredAt.slice(4)}`;
+      occurredAt = candidate.slice(0, 10) > todayIso ? `${currentYear - 1}${occurredAt.slice(4)}` : candidate;
+    }
     const opKey =
       extracted.operationNumber ||
       `${occurredAt.slice(0, 10)}:${amount}:${normalizeStr(extracted.merchant)}`;
