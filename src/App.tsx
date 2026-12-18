@@ -1849,7 +1849,7 @@ export default function App() {
                     </p>
                   ) : (
                     <div className="space-y-3">
-                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2">
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
                         <div>
                           <p className="text-xs font-semibold text-emerald-300">Saldo consolidado actual</p>
                           {Math.abs(consolidatedUSD) > 0.001 && (
@@ -1858,9 +1858,12 @@ export default function App() {
                             </p>
                           )}
                         </div>
-                        <span className={`text-base font-bold ${consolidatedARS >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
-                          {formatMoney(consolidatedARS, 'ARS')}
-                        </span>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className={`text-base font-bold tabular-nums text-right ${consolidatedARS >= 0 ? 'text-emerald-300' : 'text-rose-400'}`}>
+                            {formatMoney(consolidatedARS, 'ARS')}
+                          </span>
+                          <div className="w-[84px] shrink-0" />
+                        </div>
                       </div>
 
                       {accountBalances.map(({ acc, bal }) => {
@@ -1877,48 +1880,50 @@ export default function App() {
                             key={acc.id}
                             className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2"
                           >
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center justify-between gap-3">
                               <div className="min-w-0">
                                 <p className="font-medium text-sm truncate">{acc.name}</p>
                                 <p className="text-xs text-slate-400">
                                   {acc.institution || acc.type} · {acc.currency}
                                 </p>
                               </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                {!isMpAcc && targetMpAcc && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setTxType('transfer');
-                                      setTxAccountId(acc.id);
-                                      setTxDestAccountId(targetMpAcc.id);
-                                      setTxCurrency(acc.currency);
-                                      setTxDate(new Date().toISOString().slice(0, 10));
-                                      setTxDesc(`Transferencia a ${targetMpAcc.name}`);
-                                      setTxAmount(bal > 0 ? String(Number(bal.toFixed(2))) : '');
-                                      setShowTxModal(true);
-                                    }}
-                                    className="px-2 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[11px] font-semibold transition"
-                                    title={`Transferir desde ${acc.name} hacia ${targetMpAcc.name} con fecha de hoy`}
-                                  >
-                                    MP
-                                  </button>
-                                )}
-                                {isMpAcc && (
-                                  <button
-                                    type="button"
-                                    disabled={mpBalanceBusy}
-                                    onClick={handleFetchMpBalance}
-                                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-medium flex items-center gap-1 transition disabled:opacity-50"
-                                    title="Consultar saldo real actual en Mercado Pago y calcular diferencia"
-                                  >
-                                    <RefreshCw className={`h-3 w-3 ${mpBalanceBusy ? 'animate-spin' : ''}`} />
-                                    Saldo MP
-                                  </button>
-                                )}
-                                <span className={`font-semibold ${bal >= 0 ? 'text-slate-100' : 'text-rose-400'}`}>
+                              <div className="flex items-center gap-3 shrink-0">
+                                <span className={`font-semibold tabular-nums text-right ${bal >= 0 ? 'text-slate-100' : 'text-rose-400'}`}>
                                   {formatMoney(bal, acc.currency)}
                                 </span>
+                                <div className="w-[84px] flex justify-end shrink-0">
+                                  {!isMpAcc && targetMpAcc && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTxType('transfer');
+                                        setTxAccountId(acc.id);
+                                        setTxDestAccountId(targetMpAcc.id);
+                                        setTxCurrency(acc.currency);
+                                        setTxDate(new Date().toISOString().slice(0, 10));
+                                        setTxDesc(`Transferencia a ${targetMpAcc.name}`);
+                                        setTxAmount(bal > 0 ? String(Number(bal.toFixed(2))) : '');
+                                        setShowTxModal(true);
+                                      }}
+                                      className="w-full py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[11px] font-semibold text-center transition"
+                                      title={`Transferir desde ${acc.name} hacia ${targetMpAcc.name} con fecha de hoy`}
+                                    >
+                                      → MP
+                                    </button>
+                                  )}
+                                  {isMpAcc && (
+                                    <button
+                                      type="button"
+                                      disabled={mpBalanceBusy}
+                                      onClick={handleFetchMpBalance}
+                                      className="w-full py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
+                                      title="Consultar saldo real actual en Mercado Pago y calcular diferencia"
+                                    >
+                                      <RefreshCw className={`h-3 w-3 ${mpBalanceBusy ? 'animate-spin' : ''}`} />
+                                      Saldo MP
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                             {isMpAcc && mpLiveBalance && mpDiff !== null && (
