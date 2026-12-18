@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   addDoc,
@@ -14,25 +14,37 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
   Check,
+  ChevronDown,
   CreditCard,
+  ExternalLink,
   FileSpreadsheet,
+  Hand,
   Inbox,
   LayoutDashboard,
   LogIn,
   LogOut,
+  Moon,
   Plus,
   Receipt,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Search,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
+  Sun,
   Tag,
   Trash2,
-  Upload,
-  Wallet
+  Wallet,
+  X,
+  ZoomIn,
+  ZoomOut
 } from 'lucide-react';
 import {
   auth,
@@ -115,7 +127,7 @@ export default function App() {
   const [editAccCutoff, setEditAccCutoff] = useState('');
 
   // Category CRUD & Parametrización state
-  const [paramSubTab, setParamSubTab] = useState<'accounts' | 'categories'>('accounts');
+  const [paramSubTab, setParamSubTab] = useState<'accounts' | 'categories' | 'sync' | 'shortcuts'>('accounts');
   const [newCatName, setNewCatName] = useState('');
   const [newCatType, setNewCatType] = useState<'expense' | 'income'>('expense');
   const [newCatColor, setNewCatColor] = useState('#f59e0b');
@@ -125,19 +137,45 @@ export default function App() {
   const [editCatName, setEditCatName] = useState('');
   const [editCatType, setEditCatType] = useState<'expense' | 'income'>('expense');
 
-  // Receipt viewer modal state
+  // Theme (dark / light) & Carga dropdown menu
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    return window.localStorage.getItem('bilanx-theme') === 'light' ? 'light' : 'dark';
+  });
+  const [showCargaMenu, setShowCargaMenu] = useState(false);
+  const receiptInputRef = useRef<HTMLInputElement | null>(null);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Inbox search, filter & sort state
+  const [inboxSearch, setInboxSearch] = useState('');
+  const [inboxTypeFilter, setInboxTypeFilter] = useState<'all' | 'expense' | 'income' | 'transfer'>('all');
+  const [inboxAccountFilter, setInboxAccountFilter] = useState('all');
+  const [inboxDateField, setInboxDateField] = useState<'occurredAt' | 'createdAt'>('occurredAt');
+  const [inboxDateFrom, setInboxDateFrom] = useState('');
+  const [inboxDateTo, setInboxDateTo] = useState('');
+  const [inboxSortBy, setInboxSortBy] = useState<
+    'occurredAt_desc' | 'occurredAt_asc' | 'createdAt_desc' | 'createdAt_asc' | 'amount_desc' | 'amount_asc'
+  >('occurredAt_desc');
+
+  // Receipt viewer modal state (Hotelab-style zoom, pan, rotate)
   const [receiptModal, setReceiptModal] = useState<{
     title: string;
     mimeType: string;
     dataUrl: string;
   } | null>(null);
+  const [receiptZoom, setReceiptZoom] = useState(1);
+  const [receiptRotation, setReceiptRotation] = useState(0);
+  const [receiptPanMode, setReceiptPanMode] = useState(true);
+  const [receiptPan, setReceiptPan] = useState({ x: 0, y: 0 });
+  const [receiptDragging, setReceiptDragging] = useState(false);
+  const receiptDragStart = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+
   const [loadingReceipt, setLoadingReceipt] = useState(false);
   const [expandedInboxId, setExpandedInboxId] = useState<string | null>(null);
   const [bridgeAccountId, setBridgeAccountId] = useState('');
 
   // iOS Shortcut key state
   const [shortcutKey, setShortcutKey] = useState('');
-  const [shortcutOpen, setShortcutOpen] = useState(false);
   const [shortcutBusy, setShortcutBusy] = useState(false);
   const [copiedField, setCopiedField] = useState<'url' | 'key' | null>(null);
 
@@ -208,6 +246,26 @@ export default function App() {
       cancelled = true;
     };
   }, [user]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    window.localStorage.setItem('bilanx-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (receiptModal) {
+      setReceiptZoom(1);
+      setReceiptRotation(0);
+      setReceiptPan({ x: 0, y: 0 });
+      setReceiptPanMode(true);
+    }
+  }, [receiptModal]);
+
+  useEffect(() => {
+    if (activeTab === 'accounts' && paramSubTab === 'shortcuts' && user && !shortcutKey) {
+      void loadShortcutKey();
+    }
+  }, [activeTab, paramSubTab, user, shortcutKey]);
 
   async function loadShortcutKey() {
     if (!user) return;
@@ -964,6 +1022,79 @@ export default function App() {
   }
 
   const pendingTxs = useMemo(() => transactions.filter((t) => t.status === 'pending'), [transactions]);
+
+  const duplicateMap = useMemo(() => {
+    const map = new Map<string, Transaction[]>();
+    for (const tx of pendingTxs) {
+      const txTime = new Date(tx.occurredAt).getTime();
+      const matches = transactions.filter((other) => {
+        if (other.id === tx.id) return false;
+        if (other.type !== tx.type || other.currency !== tx.currency) return false;
+        if (Math.abs(other.amount - tx.amount) >= 0.01) return false;
+        const otherTime = new Date(other.occurredAt).getTime();
+        if (Number.isNaN(txTime) || Number.isNaN(otherTime)) return false;
+        return Math.abs(txTime - otherTime) <= 2 * 86400000;
+      });
+      if (matches.length > 0) {
+        map.set(tx.id, matches);
+      }
+    }
+    return map;
+  }, [pendingTxs, transactions]);
+
+  const filteredPendingTxs = useMemo(() => {
+    const q = inboxSearch.trim().toLowerCase();
+    return pendingTxs
+      .filter((tx) => {
+        if (inboxTypeFilter !== 'all' && tx.type !== inboxTypeFilter) return false;
+        if (inboxAccountFilter !== 'all' && tx.accountId !== inboxAccountFilter) return false;
+        if (q) {
+          const accName = accounts.find((a) => a.id === tx.accountId)?.name || '';
+          const haystack = `${tx.description} ${tx.merchant || ''} ${accName} ${tx.operationNumber || ''}`.toLowerCase();
+          if (!haystack.includes(q)) return false;
+        }
+        const dateVal = (inboxDateField === 'createdAt' ? tx.createdAt || tx.occurredAt : tx.occurredAt).slice(0, 10);
+        if (inboxDateFrom && dateVal < inboxDateFrom) return false;
+        if (inboxDateTo && dateVal > inboxDateTo) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (inboxSortBy === 'occurredAt_desc') return b.occurredAt.localeCompare(a.occurredAt);
+        if (inboxSortBy === 'occurredAt_asc') return a.occurredAt.localeCompare(b.occurredAt);
+        const ca = a.createdAt || a.occurredAt;
+        const cb = b.createdAt || b.occurredAt;
+        if (inboxSortBy === 'createdAt_desc') return cb.localeCompare(ca);
+        if (inboxSortBy === 'createdAt_asc') return ca.localeCompare(cb);
+        if (inboxSortBy === 'amount_desc') return b.amount - a.amount;
+        return a.amount - b.amount;
+      });
+  }, [
+    pendingTxs,
+    inboxSearch,
+    inboxTypeFilter,
+    inboxAccountFilter,
+    inboxDateField,
+    inboxDateFrom,
+    inboxDateTo,
+    inboxSortBy,
+    accounts
+  ]);
+
+  function openReceiptInNewTab() {
+    if (!receiptModal) return;
+    try {
+      const [header, b64] = receiptModal.dataUrl.split(',');
+      const mime = header?.match(/data:([^;]+);/)?.[1] || receiptModal.mimeType || 'image/jpeg';
+      const bin = atob(b64 || '');
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+    } catch {
+      window.open(receiptModal.dataUrl, '_blank', 'noopener,noreferrer');
+    }
+  }
   const confirmedTxs = useMemo(() => transactions.filter((t) => t.status === 'confirmed'), [transactions]);
 
   const filteredTxs = useMemo(() => {
@@ -1129,26 +1260,110 @@ export default function App() {
               </button>
             )}
             <button
+              type="button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-emerald-300 hover:border-emerald-500/40 transition"
+              title={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+              aria-label={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+            <button
               onClick={() => {
                 setTxType('transfer');
                 setShowTxModal(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 font-semibold text-xs md:text-sm transition"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-400 font-semibold text-xs md:text-sm transition"
               title="Transferencia rápida entre cuentas propias"
             >
               <ArrowLeftRight className="h-4 w-4" />
               <span className="hidden sm:inline">Transferir</span>
             </button>
-            <button
-              onClick={() => {
-                setTxType('expense');
-                setShowTxModal(true);
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition"
-            >
-              <Plus className="h-4 w-4" />
-              Nuevo
-            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowCargaMenu((prev) => !prev)}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition"
+              >
+                <Plus className="h-4 w-4" />
+                Carga
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+
+              {showCargaMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowCargaMenu(false)}
+                  />
+                  <div className="absolute right-0 mt-2 w-60 rounded-2xl bg-slate-900 border border-slate-800 shadow-2xl p-1.5 z-40 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCargaMenu(false);
+                        setTxType('expense');
+                        setShowTxModal(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-slate-800 transition"
+                    >
+                      <Plus className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <div>
+                        <p className="font-medium leading-tight">Manual</p>
+                        <p className="text-[11px] text-slate-400">Gasto, ingreso o cuotas</p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setShowCargaMenu(false);
+                        receiptInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-slate-800 transition disabled:opacity-50"
+                    >
+                      <Sparkles className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <div>
+                        <p className="font-medium leading-tight">Ingesta de comprobante (IA)</p>
+                        <p className="text-[11px] text-slate-400">Imagen o PDF automático</p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setShowCargaMenu(false);
+                        excelInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-left text-sm text-slate-100 hover:bg-slate-800 transition disabled:opacity-50"
+                    >
+                      <FileSpreadsheet className="h-4 w-4 text-sky-400 shrink-0" />
+                      <div>
+                        <p className="font-medium leading-tight">Importar resumen</p>
+                        <p className="text-[11px] text-slate-400">Excel (.xlsx) o CSV</p>
+                      </div>
+                    </button>
+                  </div>
+                </>
+              )}
+
+              <input
+                ref={receiptInputRef}
+                type="file"
+                accept="image/*,application/pdf"
+                onChange={handleReceiptUpload}
+                className="hidden"
+                disabled={busy}
+              />
+              <input
+                ref={excelInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleExcelImport}
+                className="hidden"
+                disabled={busy}
+              />
+            </div>
           </div>
         </header>
 
@@ -1333,251 +1548,137 @@ export default function App() {
             </div>
           )}
 
-          {/* BANDEJA DE ENTRADA (CARGA CERO FRICCIÓN) */}
+          {/* BANDEJA DE ENTRADA (DESPEJADA CON FILTROS Y ALERTA DE DUPLICADOS) */}
           {activeTab === 'inbox' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <label className="cursor-pointer p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/40 transition flex flex-col gap-2">
-                  <div className="flex items-center gap-2 text-emerald-400 font-semibold text-sm">
-                    <Sparkles className="h-4 w-4" />
-                    Ingesta de comprobante (IA)
+            <div className="space-y-4">
+              {duplicateMap.size > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex items-start gap-3">
+                  <AlertTriangle className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-xs sm:text-sm text-amber-200 space-y-0.5">
+                    <p className="font-semibold">
+                      Se detectaron {duplicateMap.size} movimiento(s) sospechosos de estar duplicados
+                    </p>
+                    <p className="text-xs text-amber-200/80">
+                      Revisá las tarjetas marcadas en ámbar abajo: cada una indica exactamente con qué otro movimiento coincide (mismo monto, tipo y fecha cercana).
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Subí una captura o PDF de transferencia/ticket. Detecta CBU/Alias propio automáticamente.
-                  </p>
-                  <span className="mt-auto inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
-                    <Upload className="h-3.5 w-3.5" /> Elegir imagen o PDF
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    onChange={handleReceiptUpload}
-                    className="hidden"
-                    disabled={busy}
-                  />
-                </label>
+                </div>
+              )}
 
-                <label className="cursor-pointer p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/40 transition flex flex-col gap-2">
-                  <div className="flex items-center gap-2 text-sky-400 font-semibold text-sm">
-                    <FileSpreadsheet className="h-4 w-4" />
-                    Importar resumen (.xlsx / .csv)
+              {/* Barra de búsqueda, filtros y ordenamiento */}
+              <section className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div className="relative">
+                    <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={inboxSearch}
+                      onChange={(e) => setInboxSearch(e.target.value)}
+                      placeholder="Buscar descripción, comercio, cuenta..."
+                      className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
+                    />
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Conciliá extractos bancarios o resúmenes de tarjeta con deduplicación automática.
-                  </p>
-                  <span className="mt-auto inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
-                    <Upload className="h-3.5 w-3.5" /> Elegir archivo
-                  </span>
-                  <input
-                    type="file"
-                    accept=".xlsx,.xls,.csv"
-                    onChange={handleExcelImport}
-                    className="hidden"
-                    disabled={busy}
-                  />
-                </label>
-
-                <form
-                  onSubmit={handleMercadoPagoSync}
-                  className="p-4 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col gap-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-amber-400 font-semibold text-sm">
-                      <RefreshCw className="h-4 w-4" />
-                      Sincronizar Mercado Pago
-                    </div>
-                    {mpConnected && !mpEditingToken && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
-                        Conectado ✓
-                      </span>
-                    )}
-                  </div>
-                  {mpConnected && !mpEditingToken ? (
-                    <div className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 text-xs text-slate-400">
-                      <span>Cuenta vinculada</span>
-                      <button
-                        type="button"
-                        onClick={handleMercadoPagoDisconnect}
-                        disabled={busy}
-                        className="text-rose-400 hover:underline font-medium"
-                      >
-                        Desconectar
-                      </button>
-                    </div>
-                  ) : !mpEditingToken ? (
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        onClick={handleMercadoPagoOAuth}
-                        disabled={busy}
-                        className="w-full py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-bold transition"
-                      >
-                        Conectar con Mercado Pago
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMpEditingToken(true)}
-                        className="w-full text-[11px] text-slate-400 hover:text-slate-200 underline"
-                      >
-                        o pegar Access Token manual
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      <input
-                        type="password"
-                        value={mpToken}
-                        onChange={(e) => setMpToken(e.target.value)}
-                        placeholder="Access Token (se guarda seguro)"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setMpEditingToken(false)}
-                        className="text-[11px] text-slate-400 hover:text-slate-200 underline"
-                      >
-                        Volver a Conectar con Mercado Pago
-                      </button>
-                    </div>
-                  )}
                   <select
-                    value={mpAccountId}
-                    onChange={(e) => setMpAccountId(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs"
+                    value={inboxTypeFilter}
+                    onChange={(e) => setInboxTypeFilter(e.target.value as 'all' | 'expense' | 'income' | 'transfer')}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
                   >
-                    <option value="">Cuenta Mercado Pago...</option>
+                    <option value="all">Todos los tipos</option>
+                    <option value="expense">Gastos</option>
+                    <option value="income">Ingresos</option>
+                    <option value="transfer">Transferencias</option>
+                  </select>
+                  <select
+                    value={inboxAccountFilter}
+                    onChange={(e) => setInboxAccountFilter(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
+                  >
+                    <option value="all">Todas las cuentas</option>
                     {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name}
                       </option>
                     ))}
                   </select>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <input
-                      type="date"
-                      value={mpBeginDate}
-                      onChange={(e) => setMpBeginDate(e.target.value)}
-                      title="Desde fecha"
-                      className="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
-                    />
-                    <input
-                      type="date"
-                      value={mpEndDate}
-                      onChange={(e) => setMpEndDate(e.target.value)}
-                      title="Hasta fecha"
-                      className="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="mt-1 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-semibold transition disabled:opacity-50"
+                  <select
+                    value={inboxSortBy}
+                    onChange={(e) =>
+                      setInboxSortBy(
+                        e.target.value as
+                          | 'occurredAt_desc'
+                          | 'occurredAt_asc'
+                          | 'createdAt_desc'
+                          | 'createdAt_asc'
+                          | 'amount_desc'
+                          | 'amount_asc'
+                      )
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
                   >
-                    Sincronizar pagos y compras
-                  </button>
-                  <p className="text-[11px] text-slate-500">
-                    Excluye transferencias (cárgalas con comprobante IA).
-                  </p>
-                </form>
-              </div>
+                    <option value="occurredAt_desc">Orden: Fecha comprobante (reciente)</option>
+                    <option value="occurredAt_asc">Orden: Fecha comprobante (antigua)</option>
+                    <option value="createdAt_desc">Orden: Fecha de carga (reciente)</option>
+                    <option value="createdAt_asc">Orden: Fecha de carga (antigua)</option>
+                    <option value="amount_desc">Orden: Monto (mayor a menor)</option>
+                    <option value="amount_asc">Orden: Monto (menor a mayor)</option>
+                  </select>
+                </div>
 
-              <section className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !shortcutOpen;
-                    setShortcutOpen(next);
-                    if (next && !shortcutKey) void loadShortcutKey();
-                  }}
-                  className="w-full px-4 md:px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Sparkles className="h-4 w-4 text-emerald-400 shrink-0" />
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-100">
-                        Atajo de iPhone (Compartir comprobantes)
-                      </p>
-                      <p className="text-xs text-slate-400 truncate">
-                        Enviá capturas o PDFs directo a tu Bandeja desde el menú Compartir de iOS.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-xs font-medium text-emerald-300 shrink-0">
-                    {shortcutOpen ? 'Ocultar' : 'Configurar'}
-                  </span>
-                </button>
-
-                {shortcutOpen && (
-                  <div className="px-4 md:px-5 pb-4 pt-2 border-t border-slate-800 space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
-                        <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                          1. URL del Endpoint (POST)
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <code className="text-xs text-emerald-300 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800 truncate flex-1">
-                            {`${window.location.origin}/api/ingest-receipt`}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              copyShortcutValue(`${window.location.origin}/api/ingest-receipt`, 'url')
-                            }
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 shrink-0"
-                          >
-                            {copiedField === 'url' ? '¡Copiada!' : 'Copiar'}
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
-                        <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-                          2. Tu Clave Personal (Header: x-bilanx-key)
-                        </p>
-                        <div className="flex items-center gap-2">
-                          <code className="text-xs text-amber-300 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800 truncate flex-1">
-                            {shortcutKey || 'Aún no generaste una clave'}
-                          </code>
-                          {shortcutKey && (
-                            <button
-                              type="button"
-                              onClick={() => copyShortcutValue(shortcutKey, 'key')}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 shrink-0"
-                            >
-                              {copiedField === 'key' ? '¡Copiada!' : 'Copiar'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={shortcutBusy}
-                            onClick={handleGenerateShortcutKey}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold shrink-0 disabled:opacity-50"
-                          >
-                            {shortcutKey ? 'Regenerar' : 'Generar'}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-xs text-slate-300 bg-slate-950/50 border border-slate-800/80 rounded-xl p-3 space-y-1">
-                      <p className="font-semibold text-slate-200">Cómo armarlo en la app Atajos (iOS):</p>
-                      <p>1. Creá un atajo llamado <strong>Enviar a Bilanx</strong> y activá <strong>Mostrar en hoja para compartir</strong> (recibe Imágenes y PDFs).</p>
-                      <p>2. Agregá <strong>Codificar en Base64</strong> sobre <em>Entrada del atajo</em>.</p>
-                      <p>3. Agregá <strong>Obtener contenido de URL</strong> con la URL de arriba, método <strong>POST</strong>, encabezado <code className="text-emerald-300">x-bilanx-key</code> = tu clave, y cuerpo JSON con clave <code className="text-emerald-300">imageBase64</code> = <em>Codificado en Base64</em>.</p>
-                      <p>4. Agregá <strong>Obtener valor de diccionario</strong> (clave <code className="text-emerald-300">summary</code>) y luego <strong>Mostrar notificación</strong>.</p>
-                    </div>
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <select
+                    value={inboxDateField}
+                    onChange={(e) => setInboxDateField(e.target.value as 'occurredAt' | 'createdAt')}
+                    className="px-3 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                  >
+                    <option value="occurredAt">Filtrar por: Fecha de comprobante</option>
+                    <option value="createdAt">Filtrar por: Fecha de carga</option>
+                  </select>
+                  <input
+                    type="date"
+                    value={inboxDateFrom}
+                    onChange={(e) => setInboxDateFrom(e.target.value)}
+                    title="Desde"
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                  />
+                  <span className="text-xs text-slate-500">a</span>
+                  <input
+                    type="date"
+                    value={inboxDateTo}
+                    onChange={(e) => setInboxDateTo(e.target.value)}
+                    title="Hasta"
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                  />
+                  {(inboxSearch ||
+                    inboxTypeFilter !== 'all' ||
+                    inboxAccountFilter !== 'all' ||
+                    inboxDateFrom ||
+                    inboxDateTo) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInboxSearch('');
+                        setInboxTypeFilter('all');
+                        setInboxAccountFilter('all');
+                        setInboxDateFrom('');
+                        setInboxDateTo('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                    >
+                      Limpiar filtros
+                    </button>
+                  )}
+                </div>
               </section>
 
               <section className="p-4 md:p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    {pendingTxs.length > 0 && (
+                    {filteredPendingTxs.length > 0 && (
                       <input
                         type="checkbox"
                         checked={
-                          pendingTxs.length > 0 && selectedPendingIds.length === pendingTxs.length
+                          filteredPendingTxs.length > 0 &&
+                          filteredPendingTxs.every((t) => selectedPendingIds.includes(t.id))
                         }
                         onChange={toggleSelectAllPending}
                         className="h-4 w-4 accent-emerald-500 rounded cursor-pointer"
@@ -1585,7 +1686,8 @@ export default function App() {
                       />
                     )}
                     <h3 className="font-semibold">
-                      Borradores pendientes de aprobación ({pendingTxs.length})
+                      Borradores pendientes ({filteredPendingTxs.length}
+                      {filteredPendingTxs.length !== pendingTxs.length ? ` de ${pendingTxs.length}` : ''})
                     </h3>
                   </div>
 
@@ -1611,23 +1713,47 @@ export default function App() {
                   )}
                 </div>
 
-                {pendingTxs.length === 0 ? (
+                {filteredPendingTxs.length === 0 ? (
                   <p className="text-sm text-slate-400">
-                    Tu bandeja está al día. Los comprobantes, pagos de Mercado Pago y resúmenes importados aparecerán acá.
+                    {pendingTxs.length === 0
+                      ? 'Tu bandeja está al día. Usá el botón + Carga arriba para subir comprobantes, importar resúmenes o cargar manualmente.'
+                      : 'Ningún borrador coincide con los filtros actuales.'}
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {pendingTxs.map((tx) => {
+                    {filteredPendingTxs.map((tx) => {
                       const isSelected = selectedPendingIds.includes(tx.id);
                       const isExpanded = expandedInboxId === tx.id;
                       const otherAccounts = accounts.filter((a) => a.id !== tx.accountId);
+                      const dupMatches = duplicateMap.get(tx.id) || [];
                       return (
                       <div
                         key={tx.id}
                         className={`p-4 rounded-xl bg-slate-950/70 border transition space-y-3 ${
-                          isSelected ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-slate-800'
+                          dupMatches.length > 0
+                            ? 'border-amber-500/55 bg-amber-500/5'
+                            : isSelected
+                              ? 'border-emerald-500/50 bg-emerald-500/5'
+                              : 'border-slate-800'
                         }`}
                       >
+                        {dupMatches.length > 0 && (
+                          <div className="px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2">
+                            <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                              <span className="font-semibold">Posible duplicado:</span>{' '}
+                              este movimiento (<strong>{tx.description}</strong> · {tx.occurredAt.slice(0, 10)}) coincide con{' '}
+                              {dupMatches.map((m, idx) => (
+                                <span key={m.id}>
+                                  {idx > 0 ? ', ' : ''}
+                                  <strong>{m.description}</strong> ({m.occurredAt.slice(0, 10)} ·{' '}
+                                  {m.status === 'confirmed' ? 'Confirmado' : 'En Bandeja'})
+                                </span>
+                              ))}
+                              .
+                            </div>
+                          </div>
+                        )}
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                           <div className="flex items-start gap-3 min-w-0">
                             <input
@@ -1642,9 +1768,14 @@ export default function App() {
                                 <span className="text-xs px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 whitespace-nowrap">
                                   {formatTxSource(tx.source)}
                                 </span>
-                                <span className="text-xs text-slate-400 whitespace-nowrap">
-                                  {tx.occurredAt.slice(0, 10)}
+                                <span className="text-xs text-slate-400 whitespace-nowrap" title="Fecha del comprobante">
+                                  Comp: {tx.occurredAt.slice(0, 10)}
                                 </span>
+                                {tx.createdAt && (
+                                  <span className="text-[11px] text-slate-500 whitespace-nowrap" title="Fecha de carga en Bilanx">
+                                    · Carga: {tx.createdAt.slice(0, 10)}
+                                  </span>
+                                )}
                                 <span
                                   className={`text-xs font-semibold whitespace-nowrap ${
                                     tx.type === 'income'
@@ -2053,7 +2184,7 @@ export default function App() {
           {activeTab === 'accounts' && (
             <div className="space-y-6">
               {/* Submódulos */}
-              <div className="flex items-center gap-2 p-1 rounded-2xl bg-slate-900 border border-slate-800 w-full sm:w-fit">
+              <div className="flex flex-wrap items-center gap-2 p-1 rounded-2xl bg-slate-900 border border-slate-800 w-full sm:w-fit">
                 <button
                   type="button"
                   onClick={() => setParamSubTab('accounts')}
@@ -2077,6 +2208,30 @@ export default function App() {
                 >
                   <Tag className="h-4 w-4" />
                   Categorías ({categories.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setParamSubTab('sync')}
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    paramSubTab === 'sync'
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Sincronizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setParamSubTab('shortcuts')}
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    paramSubTab === 'shortcuts'
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Smartphone className="h-4 w-4" />
+                  Atajos
                 </button>
               </div>
 
@@ -2543,6 +2698,189 @@ export default function App() {
                   </div>
                 </div>
               )}
+
+              {/* SUBMÓDULO 3: SINCRONIZAR (MERCADO PAGO) */}
+              {paramSubTab === 'sync' && (
+                <div className="max-w-xl">
+                  <form
+                    onSubmit={handleMercadoPagoSync}
+                    className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col gap-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-amber-400 font-semibold text-base">
+                        <RefreshCw className="h-5 w-5" />
+                        Sincronizar Mercado Pago
+                      </div>
+                      {mpConnected && !mpEditingToken && (
+                        <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 font-medium">
+                          Conectado ✓
+                        </span>
+                      )}
+                    </div>
+                    {mpConnected && !mpEditingToken ? (
+                      <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-400">
+                        <span>Cuenta vinculada</span>
+                        <button
+                          type="button"
+                          onClick={handleMercadoPagoDisconnect}
+                          disabled={busy}
+                          className="text-rose-400 hover:underline font-medium"
+                        >
+                          Desconectar
+                        </button>
+                      </div>
+                    ) : !mpEditingToken ? (
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={handleMercadoPagoOAuth}
+                          disabled={busy}
+                          className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-sm font-bold transition"
+                        >
+                          Conectar con Mercado Pago
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMpEditingToken(true)}
+                          className="w-full text-xs text-slate-400 hover:text-slate-200 underline"
+                        >
+                          o pegar Access Token manual
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <input
+                          type="password"
+                          value={mpToken}
+                          onChange={(e) => setMpToken(e.target.value)}
+                          placeholder="Access Token (se guarda seguro)"
+                          className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMpEditingToken(false)}
+                          className="text-xs text-slate-400 hover:text-slate-200 underline"
+                        >
+                          Volver a Conectar con Mercado Pago
+                        </button>
+                      </div>
+                    )}
+                    <select
+                      value={mpAccountId}
+                      onChange={(e) => setMpAccountId(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                    >
+                      <option value="">Cuenta Mercado Pago...</option>
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="date"
+                        value={mpBeginDate}
+                        onChange={(e) => setMpBeginDate(e.target.value)}
+                        title="Desde fecha"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                      />
+                      <input
+                        type="date"
+                        value={mpEndDate}
+                        onChange={(e) => setMpEndDate(e.target.value)}
+                        title="Hasta fecha"
+                        className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="mt-1 py-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-sm font-semibold transition disabled:opacity-50"
+                    >
+                      Sincronizar pagos y compras
+                    </button>
+                    <p className="text-xs text-slate-500">
+                      Excluye transferencias (cárgalas con comprobante IA desde + Carga o el Atajo de iPhone).
+                    </p>
+                  </form>
+                </div>
+              )}
+
+              {/* SUBMÓDULO 4: ATAJOS (IPHONE / COMPARTIR COMPROBANTES) */}
+              {paramSubTab === 'shortcuts' && (
+                <section className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <Smartphone className="h-5 w-5 text-emerald-400 shrink-0" />
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-100">
+                        Atajo de iPhone (Compartir comprobantes)
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Enviá capturas o PDFs directo a tu Bandeja desde el menú Compartir de iOS.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                        1. URL del Endpoint (POST)
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <code className="text-xs text-emerald-300 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800 truncate flex-1">
+                          {`${window.location.origin}/api/ingest-receipt`}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyShortcutValue(`${window.location.origin}/api/ingest-receipt`, 'url')
+                          }
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 shrink-0"
+                        >
+                          {copiedField === 'url' ? '¡Copiada!' : 'Copiar'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5">
+                      <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                        2. Tu Clave Personal (Header: x-bilanx-key)
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <code className="text-xs text-amber-300 bg-slate-900 px-2.5 py-1.5 rounded-lg border border-slate-800 truncate flex-1">
+                          {shortcutKey || 'Aún no generaste una clave'}
+                        </code>
+                        {shortcutKey && (
+                          <button
+                            type="button"
+                            onClick={() => copyShortcutValue(shortcutKey, 'key')}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-100 shrink-0"
+                          >
+                            {copiedField === 'key' ? '¡Copiada!' : 'Copiar'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={shortcutBusy}
+                          onClick={handleGenerateShortcutKey}
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold shrink-0 disabled:opacity-50"
+                        >
+                          {shortcutKey ? 'Regenerar' : 'Generar'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-xs text-slate-300 bg-slate-950/50 border border-slate-800/80 rounded-xl p-3.5 space-y-1">
+                    <p className="font-semibold text-slate-200">Cómo armarlo en la app Atajos (iOS):</p>
+                    <p>1. Creá un atajo llamado <strong>Enviar a Bilanx</strong> y activá <strong>Mostrar en hoja para compartir</strong> (recibe Imágenes y PDFs).</p>
+                    <p>2. Agregá <strong>Codificar en Base64</strong> sobre <em>Entrada del atajo</em>.</p>
+                    <p>3. Agregá <strong>Obtener contenido de URL</strong> con la URL de arriba, método <strong>POST</strong>, encabezado <code className="text-emerald-300">x-bilanx-key</code> = tu clave, y cuerpo JSON con clave <code className="text-emerald-300">imageBase64</code> = <em>Codificado en Base64</em>.</p>
+                    <p>4. Agregá <strong>Obtener valor de diccionario</strong> (clave <code className="text-emerald-300">summary</code>) y luego <strong>Mostrar notificación</strong>.</p>
+                  </div>
+                </section>
+              )}
             </div>
           )}
         </div>
@@ -2724,47 +3062,147 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal visor de comprobante (imagen o PDF, accesible desde cualquier dispositivo) */}
+      {/* Modal visor de comprobante estilo Hotelab (zoom, pan, rotar, reset, abrir en pestaña) */}
       {receiptModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
           onClick={() => setReceiptModal(null)}
         >
           <div
-            className="w-full max-w-2xl max-h-[90dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden"
+            className="w-full max-w-4xl h-[88dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
-              <h3 className="font-semibold text-sm truncate">{receiptModal.title}</h3>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={receiptModal.dataUrl}
-                  download={`comprobante-bilanx.${receiptModal.mimeType.includes('pdf') ? 'pdf' : 'jpg'}`}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 font-medium"
+            {/* Barra superior estilo Hotelab */}
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900">
+              <h3 className="font-semibold text-sm text-slate-100 truncate max-w-[220px] sm:max-w-xs">
+                {receiptModal.title}
+              </h3>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {!receiptModal.mimeType.includes('pdf') && (
+                  <>
+                    <span className="text-xs font-medium text-slate-400 mr-1 tabular-nums">
+                      {Math.round(receiptZoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptPanMode((prev) => !prev)}
+                      className={`h-8 w-8 rounded-lg border flex items-center justify-center transition ${
+                        receiptPanMode
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-500'
+                          : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-emerald-500/50'
+                      }`}
+                      title="Mover / arrastrar imagen"
+                    >
+                      <Hand className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptRotation((r) => (r + 90) % 360)}
+                      className="h-8 w-8 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500/50 text-slate-200 flex items-center justify-center transition"
+                      title="Rotar 90°"
+                    >
+                      <RotateCw className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}
+                      className="h-8 w-8 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500/50 text-slate-200 flex items-center justify-center transition"
+                      title="Acercar"
+                    >
+                      <ZoomIn className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                      className="h-8 w-8 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500/50 text-slate-200 flex items-center justify-center transition"
+                      title="Alejar"
+                    >
+                      <ZoomOut className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptZoom(1);
+                        setReceiptRotation(0);
+                        setReceiptPan({ x: 0, y: 0 });
+                      }}
+                      className="h-8 w-8 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500/50 text-slate-200 flex items-center justify-center transition"
+                      title="Restablecer vista"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={openReceiptInNewTab}
+                  className="h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-emerald-500/50 text-xs font-medium text-slate-200 flex items-center gap-1 transition"
+                  title="Abrir en nueva pestaña"
                 >
-                  Descargar
-                </a>
+                  Abrir <ExternalLink className="h-3.5 w-3.5" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setReceiptModal(null)}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                  className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center transition"
+                  title="Cerrar"
                 >
-                  Cerrar
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-slate-950">
+
+            {/* Área de visualización interactiva */}
+            <div
+              className={`flex-1 overflow-hidden flex items-center justify-center bg-slate-950 relative select-none ${
+                !receiptModal.mimeType.includes('pdf') && receiptPanMode
+                  ? receiptDragging
+                    ? 'cursor-grabbing'
+                    : 'cursor-grab'
+                  : ''
+              }`}
+              onWheel={(e) => {
+                if (receiptModal.mimeType.includes('pdf')) return;
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.15 : -0.15;
+                setReceiptZoom((z) => Math.min(4, Math.max(0.5, Number((z + delta).toFixed(2)))));
+              }}
+              onMouseDown={(e) => {
+                if (receiptModal.mimeType.includes('pdf') || !receiptPanMode) return;
+                setReceiptDragging(true);
+                receiptDragStart.current = {
+                  x: e.clientX,
+                  y: e.clientY,
+                  panX: receiptPan.x,
+                  panY: receiptPan.y
+                };
+              }}
+              onMouseMove={(e) => {
+                if (!receiptDragging) return;
+                setReceiptPan({
+                  x: receiptDragStart.current.panX + (e.clientX - receiptDragStart.current.x),
+                  y: receiptDragStart.current.panY + (e.clientY - receiptDragStart.current.y)
+                });
+              }}
+              onMouseUp={() => setReceiptDragging(false)}
+              onMouseLeave={() => setReceiptDragging(false)}
+            >
               {receiptModal.mimeType.includes('pdf') ? (
                 <iframe
                   src={receiptModal.dataUrl}
                   title={receiptModal.title}
-                  className="w-full h-[70dvh] rounded-lg bg-white"
+                  className="w-full h-full bg-white"
                 />
               ) : (
                 <img
                   src={receiptModal.dataUrl}
                   alt={receiptModal.title}
-                  className="max-w-full max-h-[75dvh] rounded-xl object-contain"
+                  draggable={false}
+                  style={{
+                    transform: `translate(${receiptPan.x}px, ${receiptPan.y}px) scale(${receiptZoom}) rotate(${receiptRotation}deg)`,
+                    transition: receiptDragging ? 'none' : 'transform 150ms ease'
+                  }}
+                  className="max-w-full max-h-full object-contain rounded-lg shadow-lg"
                 />
               )}
             </div>
