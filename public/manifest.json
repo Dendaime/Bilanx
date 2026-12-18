@@ -4,8 +4,8 @@
   "description": "Gestión de finanzas personales multi-moneda (ARS/USD), tarjetas en cuotas y carga cero fricción.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#040d0a",
-  "theme_color": "#091913",
+  "background_color": "#0c0f08",
+  "theme_color": "#151a0f",
   "orientation": "portrait-primary",
   "icons": [
     {
