@@ -26,6 +26,7 @@ import {
   Hand,
   Inbox,
   LayoutDashboard,
+  Link2,
   LogIn,
   LogOut,
   Moon,
@@ -136,7 +137,10 @@ export default function App() {
   const [inboxAmountDraft, setInboxAmountDraft] = useState('');
   const [inboxDescDraft, setInboxDescDraft] = useState('');
   const [inboxTypeDraft, setInboxTypeDraft] = useState<TransactionType>('expense');
-  const [inboxLinkedIdDraft, setInboxLinkedIdDraft] = useState('');
+  const [nettingTx, setNettingTx] = useState<Transaction | null>(null);
+  const [nettingSearch, setNettingSearch] = useState('');
+  const [nettingStatusFilter, setNettingStatusFilter] = useState<'all' | 'pending' | 'confirmed'>('all');
+  const [nettingSelectedIds, setNettingSelectedIds] = useState<string[]>([]);
   const [txLinkedId, setTxLinkedId] = useState('');
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
@@ -875,6 +879,60 @@ export default function App() {
       setStatusMsg('Movimiento actualizado en Bandeja.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyNetting() {
+    if (!nettingTx || nettingSelectedIds.length === 0) return;
+    const selectedTxs = transactions.filter((t) => nettingSelectedIds.includes(t.id));
+    if (selectedTxs.length === 0) return;
+
+    const isSourceExpense = nettingTx.type === 'expense';
+    const primaryExpense = isSourceExpense ? nettingTx : selectedTxs[0];
+    const offsets = isSourceExpense ? selectedTxs : [nettingTx];
+
+    if (!primaryExpense || primaryExpense.type !== 'expense') {
+      setStatusMsg('Seleccioná un gasto para netear.');
+      return;
+    }
+
+    const totalOffset = offsets.reduce((acc, o) => acc + o.amount, 0);
+    const newAmount = Number(Math.max(0, primaryExpense.amount - totalOffset).toFixed(2));
+    const offsetDetails = offsets
+      .map((o) => `${formatMoney(o.amount, o.currency)} (${o.description})`)
+      .join(' + ');
+    const netNote = `Neteado: original ${formatMoney(primaryExpense.amount, primaryExpense.currency)} - ${offsetDetails}`;
+    const mergedNotes = [primaryExpense.notes, netNote].filter(Boolean).join(' · ').slice(0, 300);
+
+    setBusy(true);
+    try {
+      const batch = writeBatch(db);
+      const primaryRef = doc(db, 'transactions', primaryExpense.id);
+      if (newAmount <= 0.01) {
+        batch.delete(primaryRef);
+      } else {
+        batch.update(primaryRef, {
+          amount: newAmount,
+          notes: mergedNotes
+        });
+      }
+      for (const o of offsets) {
+        batch.delete(doc(db, 'transactions', o.id));
+      }
+      await batch.commit();
+
+      setNettingTx(null);
+      setNettingSelectedIds([]);
+      setNettingSearch('');
+      setStatusMsg(
+        newAmount <= 0.01
+          ? `Neteo completo: "${primaryExpense.description}" quedó en $0 y se eliminaron los movimientos compensados.`
+          : `Neteo aplicado: "${primaryExpense.description}" actualizado a ${formatMoney(newAmount, primaryExpense.currency)} (${offsets.length} movimiento(s) absorbido(s)).`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'transactions');
     } finally {
       setBusy(false);
     }
@@ -2004,6 +2062,23 @@ export default function App() {
                                   <Receipt className="h-4 w-4" />
                                 </button>
                               )}
+                              {tx.type !== 'transfer' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setNettingTx(tx);
+                                    setNettingSelectedIds([]);
+                                    setNettingSearch('');
+                                    setNettingStatusFilter('all');
+                                  }}
+                                  className="h-9 w-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 flex items-center justify-center transition"
+                                  title="Vincular / Netear con otro movimiento"
+                                  aria-label="Vincular / Netear"
+                                >
+                                  <Link2 className="h-4 w-4" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={busy}
@@ -2026,7 +2101,6 @@ export default function App() {
                                     setInboxAmountDraft(String(tx.amount));
                                     setInboxDescDraft(tx.description);
                                     setInboxTypeDraft(tx.type);
-                                    setInboxLinkedIdDraft(tx.linkedTransactionId || '');
                                   }
                                 }}
                                 className={`h-9 w-9 rounded-xl border flex items-center justify-center transition ${
@@ -2083,25 +2157,6 @@ export default function App() {
                               </select>
                             </div>
 
-                            {inboxTypeDraft === 'refund' && (
-                              <select
-                                value={inboxLinkedIdDraft}
-                                onChange={(e) => setInboxLinkedIdDraft(e.target.value)}
-                                className="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
-                              >
-                                <option value="">Vincular con gasto a netear (opcional)...</option>
-                                {transactions
-                                  .filter((t) => t.id !== tx.id && t.type === 'expense')
-                                  .slice(0, 60)
-                                  .map((t) => (
-                                    <option key={t.id} value={t.id}>
-                                      {t.occurredAt.slice(0, 10)} · {t.description} · {formatMoney(t.amount, t.currency)} (
-                                      {t.status === 'confirmed' ? 'Confirmado' : 'En Bandeja'})
-                                    </option>
-                                  ))}
-                              </select>
-                            )}
-
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                               <input
                                 type="text"
@@ -2119,8 +2174,7 @@ export default function App() {
                                     inboxAmountDraft,
                                     inboxDescDraft,
                                     inboxTypeDraft,
-                                    inboxNotesDraft,
-                                    inboxLinkedIdDraft
+                                    inboxNotesDraft
                                   )
                                 }
                                 className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold text-xs shrink-0"
@@ -3606,6 +3660,200 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* Modal buscador para Vincular / Netear movimientos (en Bandeja o Confirmados) */}
+      {nettingTx && (() => {
+        const isSourceExpense = nettingTx.type === 'expense';
+        const q = nettingSearch.trim().toLowerCase();
+        const candidates = transactions.filter((t) => {
+          if (t.id === nettingTx.id) return false;
+          if (t.currency !== nettingTx.currency) return false;
+          if (isSourceExpense) {
+            if (t.type !== 'income' && t.type !== 'refund') return false;
+          } else {
+            if (t.type !== 'expense') return false;
+          }
+          if (nettingStatusFilter !== 'all' && t.status !== nettingStatusFilter) return false;
+          if (q) {
+            const hay = `${t.description} ${t.merchant || ''} ${t.amount} ${t.occurredAt.slice(0, 10)}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        const selectedTxs = transactions.filter((t) => nettingSelectedIds.includes(t.id));
+        const previewPrimary = isSourceExpense ? nettingTx : selectedTxs[0];
+        const previewOffsetTotal = isSourceExpense
+          ? selectedTxs.reduce((s, t) => s + t.amount, 0)
+          : nettingTx.amount;
+        const previewNet = previewPrimary
+          ? Number(Math.max(0, previewPrimary.amount - previewOffsetTotal).toFixed(2))
+          : null;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+            onClick={() => setNettingTx(null)}
+          >
+            <div
+              className="w-full max-w-2xl max-h-[88dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-base flex items-center gap-2">
+                    <Link2 className="h-4 w-4 text-amber-300 shrink-0" />
+                    Vincular y netear movimiento
+                  </h3>
+                  <p className="text-xs text-slate-400 truncate mt-0.5">
+                    {isSourceExpense
+                      ? `Elegí uno o más reintegros/transferencias para descontar de "${nettingTx.description}" (${formatMoney(nettingTx.amount, nettingTx.currency)}).`
+                      : `Elegí el gasto al que pertenece este reintegro de ${formatMoney(nettingTx.amount, nettingTx.currency)} ("${nettingTx.description}").`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNettingTx(null)}
+                  className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={nettingSearch}
+                    onChange={(e) => setNettingSearch(e.target.value)}
+                    placeholder="Buscar por comercio, descripción, monto o fecha..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
+                  />
+                </div>
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 shrink-0">
+                  {(
+                    [
+                      ['all', 'Todos'],
+                      ['pending', 'En Bandeja'],
+                      ['confirmed', 'Confirmados']
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setNettingStatusFilter(val)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition ${
+                        nettingStatusFilter === val
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                {candidates.length === 0 ? (
+                  <p className="text-sm text-slate-400 text-center py-8">
+                    No se encontraron movimientos {isSourceExpense ? 'de ingreso/reintegro' : 'de gasto'} en {nettingTx.currency} que coincidan.
+                  </p>
+                ) : (
+                  candidates.map((c) => {
+                    const checked = nettingSelectedIds.includes(c.id);
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          if (isSourceExpense) {
+                            setNettingSelectedIds((prev) =>
+                              prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                            );
+                          } else {
+                            setNettingSelectedIds(checked ? [] : [c.id]);
+                          }
+                        }}
+                        className={`w-full text-left p-3 rounded-xl border transition flex items-center justify-between gap-3 ${
+                          checked
+                            ? 'bg-emerald-500/10 border-emerald-500/50'
+                            : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <input
+                            type={isSourceExpense ? 'checkbox' : 'radio'}
+                            checked={checked}
+                            readOnly
+                            className="h-4 w-4 accent-emerald-500 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-medium text-slate-100 truncate">
+                                {c.description}
+                              </span>
+                              <span
+                                className={`text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap font-medium ${
+                                  c.status === 'confirmed'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-amber-500/15 text-amber-300'
+                                }`}
+                              >
+                                {c.status === 'confirmed' ? 'Confirmado' : 'En Bandeja'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-400">
+                              {c.occurredAt.slice(0, 10)} · {accounts.find((a) => a.id === c.accountId)?.name || 'Cuenta'}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="font-semibold text-sm text-slate-100 whitespace-nowrap shrink-0">
+                          {formatMoney(c.amount, c.currency)}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="p-4 border-t border-slate-800 bg-slate-950/60 space-y-3">
+                {previewPrimary && selectedTxs.length > 0 && previewNet !== null && (
+                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 space-y-0.5">
+                    <p className="font-semibold">
+                      Resultado del neteo: {previewPrimary.description} pasará a{' '}
+                      <span className="text-emerald-300">{formatMoney(previewNet, previewPrimary.currency)}</span>
+                    </p>
+                    <p className="text-emerald-200/80">
+                      Se descontará {formatMoney(previewOffsetTotal, previewPrimary.currency)} con nota automática y{' '}
+                      {isSourceExpense
+                        ? `se absorberán ${selectedTxs.length} movimiento(s) seleccionado(s).`
+                        : 'este reintegro desaparecerá de la Bandeja.'}
+                    </p>
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNettingTx(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || nettingSelectedIds.length === 0}
+                    onClick={handleApplyNetting}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
+                  >
+                    Aplicar neteo
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
