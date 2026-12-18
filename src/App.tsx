@@ -609,18 +609,47 @@ export default function App() {
     }
   }
 
+  function buildInboxDraftUpdates(tx: Transaction) {
+    if (expandedInboxId !== tx.id) {
+      return {
+        updates: {} as Record<string, unknown>,
+        effectiveDesc: tx.description,
+        effectiveAmount: tx.amount,
+        effectiveType: tx.type
+      };
+    }
+    const parsedAmount = Number(inboxAmountDraft.replace(',', '.'));
+    const effectiveAmount =
+      parsedAmount > 0 && !Number.isNaN(parsedAmount) ? Number(parsedAmount.toFixed(2)) : tx.amount;
+    const effectiveDesc = inboxDescDraft.trim().slice(0, 200) || tx.description;
+    const effectiveType = inboxTypeDraft || tx.type;
+    const effectiveNotes = inboxNotesDraft.trim().slice(0, 300);
+    return {
+      updates: {
+        description: effectiveDesc,
+        amount: effectiveAmount,
+        type: effectiveType,
+        notes: effectiveNotes
+      } as Record<string, unknown>,
+      effectiveDesc,
+      effectiveAmount,
+      effectiveType
+    };
+  }
+
   async function confirmPendingTx(tx: Transaction, learnRule: boolean) {
     if (!user) return;
     setBusy(true);
     try {
-      await updateDoc(doc(db, 'transactions', tx.id), { status: 'confirmed' });
-      if (learnRule && tx.type !== 'transfer' && tx.categoryId && (tx.merchant || tx.description)) {
-        const pattern = (tx.merchant || tx.description).trim().toLowerCase().slice(0, 60);
+      const { updates, effectiveDesc, effectiveType } = buildInboxDraftUpdates(tx);
+      await updateDoc(doc(db, 'transactions', tx.id), { ...updates, status: 'confirmed' });
+      if (learnRule && effectiveType !== 'transfer' && tx.categoryId && (tx.merchant || effectiveDesc)) {
+        const pattern = (tx.merchant || effectiveDesc).trim().toLowerCase().slice(0, 60);
         await addDoc(collection(db, 'categoryRules'), {
           ownerId: user.uid,
           pattern,
           matchType: 'contains',
-          transactionType: tx.type,
+          transactionType: effectiveType === 'income' ? 'income' : 'expense',
           categoryId: tx.categoryId,
           priority: 100,
           usageCount: 1,
@@ -641,12 +670,13 @@ export default function App() {
     if (!user || !otherAccountId || otherAccountId === tx.accountId) return;
     setBusy(true);
     try {
+      const { updates, effectiveAmount, effectiveType } = buildInboxDraftUpdates(tx);
       const batch = writeBatch(db);
-      batch.update(doc(db, 'transactions', tx.id), { status: 'confirmed' });
+      batch.update(doc(db, 'transactions', tx.id), { ...updates, status: 'confirmed' });
 
       const txAcc = accounts.find((a) => a.id === tx.accountId);
       const otherAcc = accounts.find((a) => a.id === otherAccountId);
-      const isIncome = tx.type === 'income';
+      const isIncome = effectiveType === 'income';
       const fromId = isIncome ? tx.accountId : otherAccountId;
       const toId = isIncome ? otherAccountId : tx.accountId;
       const fromName = isIncome ? txAcc?.name || 'Origen' : otherAcc?.name || 'Origen';
@@ -659,7 +689,7 @@ export default function App() {
         status: 'confirmed',
         accountId: fromId,
         destinationAccountId: toId,
-        amount: tx.amount,
+        amount: effectiveAmount,
         currency: tx.currency,
         ...(tx.exchangeRate ? { exchangeRate: tx.exchangeRate } : {}),
         occurredAt: tx.occurredAt,
