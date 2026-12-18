@@ -4,6 +4,7 @@ import {
   addDoc,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   onSnapshot,
@@ -1097,9 +1098,10 @@ export default function App() {
       };
       if (editTxType === 'transfer') {
         payload.destinationAccountId = editTxDestAccountId;
-        payload.categoryId = '';
+        payload.categoryId = deleteField();
       } else {
-        payload.categoryId = editTxCategoryId || '';
+        payload.destinationAccountId = deleteField();
+        payload.categoryId = editTxCategoryId ? editTxCategoryId : deleteField();
       }
       await updateDoc(doc(db, 'transactions', editingTx.id), payload);
       setEditingTx(null);
