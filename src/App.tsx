@@ -127,7 +127,16 @@ export default function App() {
   const [editAccCutoff, setEditAccCutoff] = useState('');
 
   // Category CRUD & Parametrización state
-  const [paramSubTab, setParamSubTab] = useState<'accounts' | 'categories' | 'sync' | 'shortcuts'>('accounts');
+  const [paramSubTab, setParamSubTab] = useState<'accounts' | 'categories' | 'rules' | 'sync' | 'shortcuts'>('accounts');
+  const [pendingReturnContext, setPendingReturnContext] = useState<{
+    txId: string;
+    field: 'account' | 'category';
+  } | null>(null);
+  const [inboxNotesDraft, setInboxNotesDraft] = useState('');
+  const [newRulePattern, setNewRulePattern] = useState('');
+  const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
+  const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
+  const [newRuleCategoryId, setNewRuleCategoryId] = useState('');
   const [newCatName, setNewCatName] = useState('');
   const [newCatType, setNewCatType] = useState<'expense' | 'income'>('expense');
   const [newCatColor, setNewCatColor] = useState('#f59e0b');
@@ -426,14 +435,23 @@ export default function App() {
         payload.closingDay = Math.min(31, Math.max(1, Number(accClosing) || 25));
         payload.dueDay = Math.min(31, Math.max(1, Number(accDue) || 5));
       }
-      await addDoc(collection(db, 'accounts'), payload);
+      const createdRef = await addDoc(collection(db, 'accounts'), payload);
       setAccName('');
       setAccInstitution('');
       setAccInitial('0');
       setAccCutoffDate('');
       setAccCbu('');
       setAccAlias('');
-      setStatusMsg('Cuenta creada correctamente.');
+      if (pendingReturnContext?.field === 'account') {
+        await updateDoc(doc(db, 'transactions', pendingReturnContext.txId), {
+          accountId: createdRef.id
+        });
+        setPendingReturnContext(null);
+        setActiveTab('inbox');
+        setStatusMsg('Cuenta creada y asignada al movimiento en Bandeja.');
+      } else {
+        setStatusMsg('Cuenta creada correctamente.');
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'accounts');
     } finally {
@@ -736,7 +754,7 @@ export default function App() {
     if (!u || !name) return;
     setBusy(true);
     try {
-      await addDoc(collection(db, 'categories'), {
+      const createdRef = await addDoc(collection(db, 'categories'), {
         ownerId: u.uid,
         name: name.slice(0, 60),
         type: newCatType,
@@ -744,9 +762,67 @@ export default function App() {
         createdAt: new Date().toISOString()
       });
       setNewCatName('');
-      setStatusMsg(`Categoría "${name}" creada.`);
+      if (pendingReturnContext?.field === 'category') {
+        await updateDoc(doc(db, 'transactions', pendingReturnContext.txId), {
+          categoryId: createdRef.id
+        });
+        setPendingReturnContext(null);
+        setActiveTab('inbox');
+        setStatusMsg(`Categoría "${name}" creada y asignada al movimiento en Bandeja.`);
+      } else {
+        setStatusMsg(`Categoría "${name}" creada.`);
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'categories');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateRule(e: React.FormEvent) {
+    e.preventDefault();
+    const u = await ensureSignedIn();
+    const pattern = newRulePattern.trim().toLowerCase();
+    if (!u || !pattern || !newRuleCategoryId) return;
+    setBusy(true);
+    try {
+      await addDoc(collection(db, 'categoryRules'), {
+        ownerId: u.uid,
+        pattern: pattern.slice(0, 80),
+        matchType: newRuleMatchType,
+        transactionType: newRuleTxType,
+        categoryId: newRuleCategoryId,
+        priority: 10,
+        isActive: true,
+        createdAt: new Date().toISOString()
+      });
+      setNewRulePattern('');
+      setStatusMsg(`Regla "${pattern}" creada correctamente.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'categoryRules');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteRule(ruleId: string) {
+    try {
+      await deleteDoc(doc(db, 'categoryRules', ruleId));
+      setStatusMsg('Regla eliminada.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `categoryRules/${ruleId}`);
+    }
+  }
+
+  async function updatePendingNotes(txId: string, notes: string) {
+    setBusy(true);
+    try {
+      await updateDoc(doc(db, 'transactions', txId), {
+        notes: notes.trim().slice(0, 300)
+      });
+      setStatusMsg('Observación guardada.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
     } finally {
       setBusy(false);
     }
@@ -1792,14 +1868,27 @@ export default function App() {
                               <p className="text-lg font-bold text-slate-100">
                                 {formatMoney(tx.amount, tx.currency)}
                               </p>
+                              {tx.notes && (
+                                <p className="text-xs text-slate-400 italic truncate">
+                                  Obs: {tx.notes}
+                                </p>
+                              )}
                             </div>
                           </div>
 
                           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
                             <select
                               value={tx.accountId}
-                              onChange={(e) => updatePendingAccount(tx.id, e.target.value)}
-                              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[150px]"
+                              onChange={(e) => {
+                                if (e.target.value === '__create_account__') {
+                                  setPendingReturnContext({ txId: tx.id, field: 'account' });
+                                  setActiveTab('accounts');
+                                  setParamSubTab('accounts');
+                                  return;
+                                }
+                                void updatePendingAccount(tx.id, e.target.value);
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[160px]"
                               title="Cuenta asignada"
                             >
                               {accounts.map((a) => (
@@ -1807,12 +1896,22 @@ export default function App() {
                                   {a.name}
                                 </option>
                               ))}
+                              <option value="__create_account__">+ Crear nueva cuenta...</option>
                             </select>
                             {tx.type !== 'transfer' && (
                               <select
                                 value={tx.categoryId || ''}
-                                onChange={(e) => updatePendingCategory(tx.id, e.target.value)}
-                                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[170px]"
+                                onChange={(e) => {
+                                  if (e.target.value === '__create_category__') {
+                                    setPendingReturnContext({ txId: tx.id, field: 'category' });
+                                    setNewCatType(tx.type === 'income' ? 'income' : 'expense');
+                                    setActiveTab('accounts');
+                                    setParamSubTab('categories');
+                                    return;
+                                  }
+                                  void updatePendingCategory(tx.id, e.target.value);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[175px]"
                                 title="Categoría"
                               >
                                 <option value="">Sin categoría</option>
@@ -1823,6 +1922,7 @@ export default function App() {
                                       {c.name}
                                     </option>
                                   ))}
+                                <option value="__create_category__">+ Crear nueva categoría...</option>
                               </select>
                             )}
 
@@ -1857,6 +1957,7 @@ export default function App() {
                                   } else {
                                     setExpandedInboxId(tx.id);
                                     setBridgeAccountId(otherAccounts[0]?.id || '');
+                                    setInboxNotesDraft(tx.notes || '');
                                   }
                                 }}
                                 className={`h-9 w-9 rounded-xl border flex items-center justify-center transition ${
@@ -1864,7 +1965,7 @@ export default function App() {
                                     ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
                                     : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
                                 }`}
-                                title="Más opciones (Confirmar + Regla / Transferir a...)"
+                                title="Más opciones (Observaciones / Confirmar + Regla / Transferir a...)"
                                 aria-label="Más opciones"
                               >
                                 <Plus className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-45' : ''}`} />
@@ -1883,44 +1984,65 @@ export default function App() {
                         </div>
 
                         {isExpanded && (
-                          <div className="pt-3 border-t border-slate-800/90 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => confirmPendingTx(tx, true)}
-                              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-medium text-xs flex items-center justify-center gap-1.5 shrink-0"
-                            >
-                              <Sparkles className="h-3.5 w-3.5" />
-                              Confirmar + Recordar regla
-                            </button>
+                          <div className="pt-3 border-t border-slate-800/90 space-y-3">
+                            {/* Observaciones */}
+                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                              <input
+                                type="text"
+                                value={inboxNotesDraft}
+                                onChange={(e) => setInboxNotesDraft(e.target.value)}
+                                placeholder="Agregar observaciones o notas para este movimiento..."
+                                className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => updatePendingNotes(tx.id, inboxNotesDraft)}
+                                className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs shrink-0"
+                              >
+                                Guardar observación
+                              </button>
+                            </div>
 
-                            {tx.type !== 'transfer' && otherAccounts.length > 0 && (
-                              <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 sm:justify-end">
-                                <span className="text-xs text-slate-400 whitespace-nowrap">
-                                  {tx.type === 'income' ? 'Y transferir a:' : 'Fondeado desde:'}
-                                </span>
-                                <select
-                                  value={bridgeAccountId}
-                                  onChange={(e) => setBridgeAccountId(e.target.value)}
-                                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs min-w-[140px]"
-                                >
-                                  {otherAccounts.map((a) => (
-                                    <option key={a.id} value={a.id}>
-                                      {a.name}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={busy || !bridgeAccountId}
-                                  onClick={() => confirmWithBridgeTransfer(tx, bridgeAccountId)}
-                                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
-                                >
-                                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                                  Confirmar y transferir
-                                </button>
-                              </div>
-                            )}
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => confirmPendingTx(tx, true)}
+                                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-medium text-xs flex items-center justify-center gap-1.5 shrink-0"
+                              >
+                                <Sparkles className="h-3.5 w-3.5" />
+                                Confirmar + Recordar regla
+                              </button>
+
+                              {tx.type !== 'transfer' && otherAccounts.length > 0 && (
+                                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 sm:justify-end">
+                                  <span className="text-xs text-slate-400 whitespace-nowrap">
+                                    {tx.type === 'income' ? 'Y transferir a:' : 'Fondeado desde:'}
+                                  </span>
+                                  <select
+                                    value={bridgeAccountId}
+                                    onChange={(e) => setBridgeAccountId(e.target.value)}
+                                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs min-w-[140px]"
+                                  >
+                                    {otherAccounts.map((a) => (
+                                      <option key={a.id} value={a.id}>
+                                        {a.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={busy || !bridgeAccountId}
+                                    onClick={() => confirmWithBridgeTransfer(tx, bridgeAccountId)}
+                                    className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+                                  >
+                                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                                    Confirmar y transferir
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -2183,6 +2305,24 @@ export default function App() {
           {/* PARAMETRIZACIÓN (Submódulos: Cuentas y Categorías) */}
           {activeTab === 'accounts' && (
             <div className="space-y-6">
+              {pendingReturnContext && (
+                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs sm:text-sm text-emerald-300">
+                    Creando {pendingReturnContext.field === 'account' ? 'nueva cuenta' : 'nueva categoría'} para tu movimiento en <strong>Bandeja</strong>. Al guardarla volverás automáticamente con la selección lista.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingReturnContext(null);
+                      setActiveTab('inbox');
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200"
+                  >
+                    Cancelar y volver
+                  </button>
+                </div>
+              )}
+
               {/* Submódulos */}
               <div className="flex flex-wrap items-center gap-2 p-1 rounded-2xl bg-slate-900 border border-slate-800 w-full sm:w-fit">
                 <button
@@ -2208,6 +2348,18 @@ export default function App() {
                 >
                   <Tag className="h-4 w-4" />
                   Categorías ({categories.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setParamSubTab('rules')}
+                  className={`flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${
+                    paramSubTab === 'rules'
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Reglas ({rules.length})
                 </button>
                 <button
                   type="button"
@@ -2535,30 +2687,6 @@ export default function App() {
                         Crear categoría
                       </button>
                     </form>
-
-                    {/* Reglas aprendidas */}
-                    <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
-                      <h3 className="font-semibold mb-2">Reglas aprendidas ({rules.length})</h3>
-                      {rules.length === 0 ? (
-                        <p className="text-xs text-slate-400">
-                          Al confirmar un borrador con &quot;Confirmar + Regla&quot;, Bilanx recordará la categoría para futuros movimientos.
-                        </p>
-                      ) : (
-                        <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                          {rules.map((r) => (
-                            <div
-                              key={r.id}
-                              className="text-xs p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between"
-                            >
-                              <span className="truncate">
-                                Si contiene <strong>&quot;{r.pattern}&quot;</strong> →{' '}
-                                {categories.find((c) => c.id === r.categoryId)?.name || 'Categoría'}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
                   </div>
 
                   {/* Tus categorías con filtros */}
@@ -2690,6 +2818,125 @@ export default function App() {
                                   </div>
                                 </div>
                               )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* SUBMÓDULO: REGLAS APRENDIDAS */}
+              {paramSubTab === 'rules' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  <form
+                    onSubmit={handleCreateRule}
+                    className="lg:col-span-5 p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
+                  >
+                    <div>
+                      <h3 className="font-semibold">Nueva regla automática</h3>
+                      <p className="text-xs text-slate-400">
+                        Auto-categorizá futuros movimientos según comercio o descripción.
+                      </p>
+                    </div>
+                    <input
+                      value={newRulePattern}
+                      onChange={(e) => setNewRulePattern(e.target.value)}
+                      placeholder="Texto o comercio a detectar (ej: pedidosya, ypf)"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      required
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={newRuleMatchType}
+                        onChange={(e) => setNewRuleMatchType(e.target.value as 'contains' | 'exact')}
+                        className="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      >
+                        <option value="contains">Si contiene</option>
+                        <option value="exact">Coincidencia exacta</option>
+                      </select>
+                      <select
+                        value={newRuleTxType}
+                        onChange={(e) => {
+                          setNewRuleTxType(e.target.value as 'expense' | 'income');
+                          setNewRuleCategoryId('');
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      >
+                        <option value="expense">Para Gastos</option>
+                        <option value="income">Para Ingresos</option>
+                      </select>
+                    </div>
+                    <select
+                      value={newRuleCategoryId}
+                      onChange={(e) => setNewRuleCategoryId(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                      required
+                    >
+                      <option value="">Elegir categoría a asignar...</option>
+                      {categories
+                        .filter((c) => c.type === newRuleTxType)
+                        .map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={busy || !newRulePattern.trim() || !newRuleCategoryId}
+                      className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm disabled:opacity-50"
+                    >
+                      Guardar regla
+                    </button>
+                  </form>
+
+                  <div className="lg:col-span-7 p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+                    <div>
+                      <h3 className="font-semibold">Reglas aprendidas ({rules.length})</h3>
+                      <p className="text-xs text-slate-400">
+                        Se aplican automáticamente al importar comprobantes, resúmenes o movimientos de Mercado Pago.
+                      </p>
+                    </div>
+                    {rules.length === 0 ? (
+                      <p className="text-sm text-slate-400 py-6 text-center">
+                        Todavía no tenés reglas. Creá una a la izquierda o usá &quot;Confirmar + Recordar regla&quot; en la Bandeja.
+                      </p>
+                    ) : (
+                      <div className="space-y-2 max-h-[500px] overflow-y-auto pr-1">
+                        {rules.map((r) => {
+                          const cat = categories.find((c) => c.id === r.categoryId);
+                          return (
+                            <div
+                              key={r.id}
+                              className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                                    {r.matchType === 'exact' ? 'Exacto' : 'Contiene'}
+                                  </span>
+                                  <span className="font-semibold text-slate-100">
+                                    &quot;{r.pattern}&quot;
+                                  </span>
+                                  <span className="text-slate-500">→</span>
+                                  <span className="font-medium text-emerald-300">
+                                    {cat?.name || 'Categoría'}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-500">
+                                  Aplica a: {r.transactionType === 'income' ? 'Ingresos' : 'Gastos'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRule(r.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 shrink-0"
+                                title="Eliminar regla"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
                             </div>
                           );
                         })}
