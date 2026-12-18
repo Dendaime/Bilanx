@@ -899,7 +899,7 @@ export default function App() {
     }
 
     const totalOffset = offsets.reduce((acc, o) => acc + o.amount, 0);
-    const newAmount = Number(Math.max(0, primaryExpense.amount - totalOffset).toFixed(2));
+    const diff = Number((primaryExpense.amount - totalOffset).toFixed(2));
     const offsetDetails = offsets
       .map((o) => `${formatMoney(o.amount, o.currency)} (${o.description})`)
       .join(' + ');
@@ -910,11 +910,20 @@ export default function App() {
     try {
       const batch = writeBatch(db);
       const primaryRef = doc(db, 'transactions', primaryExpense.id);
-      if (newAmount <= 0.01) {
+      if (Math.abs(diff) <= 0.01) {
         batch.delete(primaryRef);
+      } else if (diff < -0.01) {
+        // Reintegro mayor al gasto: queda saldo a favor como Ingreso pendiente para categorizar
+        batch.update(primaryRef, {
+          type: 'income',
+          status: 'pending',
+          amount: Math.abs(diff),
+          categoryId: '',
+          notes: mergedNotes
+        });
       } else {
         batch.update(primaryRef, {
-          amount: newAmount,
+          amount: diff,
           notes: mergedNotes
         });
       }
@@ -927,9 +936,11 @@ export default function App() {
       setNettingSelectedIds([]);
       setNettingSearch('');
       setStatusMsg(
-        newAmount <= 0.01
+        Math.abs(diff) <= 0.01
           ? `Neteo completo: "${primaryExpense.description}" quedó en $0 y se eliminaron los movimientos compensados.`
-          : `Neteo aplicado: "${primaryExpense.description}" actualizado a ${formatMoney(newAmount, primaryExpense.currency)} (${offsets.length} movimiento(s) absorbido(s)).`
+          : diff < -0.01
+            ? `Neteo con saldo a favor: quedó un Ingreso de ${formatMoney(Math.abs(diff), primaryExpense.currency)} en tu Bandeja para categorizar.`
+            : `Neteo aplicado: "${primaryExpense.description}" actualizado a ${formatMoney(diff, primaryExpense.currency)} (${offsets.length} movimiento(s) absorbido(s)).`
       );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, 'transactions');
@@ -3731,8 +3742,8 @@ export default function App() {
         const previewOffsetTotal = isSourceExpense
           ? selectedTxs.reduce((s, t) => s + t.amount, 0)
           : nettingTx.amount;
-        const previewNet = previewPrimary
-          ? Number(Math.max(0, previewPrimary.amount - previewOffsetTotal).toFixed(2))
+        const previewDiff = previewPrimary
+          ? Number((previewPrimary.amount - previewOffsetTotal).toFixed(2))
           : null;
 
         return (
@@ -3864,17 +3875,24 @@ export default function App() {
               </div>
 
               <div className="p-4 border-t border-slate-800 bg-slate-950/60 space-y-3">
-                {previewPrimary && selectedTxs.length > 0 && previewNet !== null && (
+                {previewPrimary && selectedTxs.length > 0 && previewDiff !== null && (
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 space-y-0.5">
-                    <p className="font-semibold">
-                      Resultado del neteo: {previewPrimary.description} pasará a{' '}
-                      <span className="text-emerald-300">{formatMoney(previewNet, previewPrimary.currency)}</span>
-                    </p>
+                    {Math.abs(previewDiff) <= 0.01 ? (
+                      <p className="font-semibold">
+                        Resultado del neteo: se compensan exactamente en <span className="text-emerald-300">$0,00</span> y ambos se eliminan.
+                      </p>
+                    ) : previewDiff < -0.01 ? (
+                      <p className="font-semibold">
+                        Resultado del neteo: queda un <span className="text-emerald-300">Ingreso a favor de +{formatMoney(Math.abs(previewDiff), previewPrimary.currency)}</span> en tu Bandeja para categorizar.
+                      </p>
+                    ) : (
+                      <p className="font-semibold">
+                        Resultado del neteo: {previewPrimary.description} pasará a{' '}
+                        <span className="text-emerald-300">{formatMoney(previewDiff, previewPrimary.currency)}</span>
+                      </p>
+                    )}
                     <p className="text-emerald-200/80">
-                      Se descontará {formatMoney(previewOffsetTotal, previewPrimary.currency)} con nota automática y{' '}
-                      {isSourceExpense
-                        ? `se absorberán ${selectedTxs.length} movimiento(s) seleccionado(s).`
-                        : 'este reintegro desaparecerá de la Bandeja.'}
+                      Original {formatMoney(previewPrimary.amount, previewPrimary.currency)} − {formatMoney(previewOffsetTotal, previewPrimary.currency)} con nota automática.
                     </p>
                   </div>
                 )}
