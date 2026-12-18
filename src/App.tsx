@@ -30,6 +30,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Pencil,
   Plus,
   Receipt,
   RefreshCw,
@@ -142,6 +143,30 @@ export default function App() {
   const [nettingStatusFilter, setNettingStatusFilter] = useState<'all' | 'pending' | 'confirmed'>('all');
   const [nettingSelectedIds, setNettingSelectedIds] = useState<string[]>([]);
   const [txLinkedId, setTxLinkedId] = useState('');
+
+  // Saldo real de Mercado Pago para conciliar diferencia
+  const [mpLiveBalance, setMpLiveBalance] = useState<{
+    totalAmount: number;
+    availableBalance: number;
+    unavailableBalance: number;
+    currency: CurrencyCode;
+    fetchedAt: string;
+  } | null>(null);
+  const [mpBalanceBusy, setMpBalanceBusy] = useState(false);
+
+  // Modal de edición completa de movimiento en Movimientos
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [editTxType, setEditTxType] = useState<TransactionType>('expense');
+  const [editTxAccountId, setEditTxAccountId] = useState('');
+  const [editTxDestAccountId, setEditTxDestAccountId] = useState('');
+  const [editTxCategoryId, setEditTxCategoryId] = useState('');
+  const [editTxAmount, setEditTxAmount] = useState('');
+  const [editTxCurrency, setEditTxCurrency] = useState<CurrencyCode>('ARS');
+  const [editTxDate, setEditTxDate] = useState('');
+  const [editTxDesc, setEditTxDesc] = useState('');
+  const [editTxMerchant, setEditTxMerchant] = useState('');
+  const [editTxNotes, setEditTxNotes] = useState('');
+  const [editTxStatus, setEditTxStatus] = useState<Transaction['status']>('confirmed');
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
   const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
@@ -973,6 +998,88 @@ export default function App() {
     }
   }
 
+  async function handleFetchMpBalance() {
+    const u = await ensureSignedIn();
+    if (!u) return;
+    setMpBalanceBusy(true);
+    try {
+      const idToken = await u.getIdToken();
+      const res = await fetch('/api/mercadopago/balance', {
+        headers: { Authorization: `Bearer ${idToken}` }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo consultar el saldo de Mercado Pago.');
+      setMpLiveBalance(data);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Error consultando saldo de Mercado Pago.');
+    } finally {
+      setMpBalanceBusy(false);
+    }
+  }
+
+  function openEditTxModal(tx: Transaction) {
+    setEditingTx(tx);
+    setEditTxType(tx.type);
+    setEditTxAccountId(tx.accountId);
+    setEditTxDestAccountId(tx.destinationAccountId || '');
+    setEditTxCategoryId(tx.categoryId || '');
+    setEditTxAmount(String(tx.amount));
+    setEditTxCurrency(tx.currency);
+    setEditTxDate(tx.occurredAt.slice(0, 10));
+    setEditTxDesc(tx.description);
+    setEditTxMerchant(tx.merchant || '');
+    setEditTxNotes(tx.notes || '');
+    setEditTxStatus(tx.status);
+  }
+
+  async function handleSaveEditTx(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingTx) return;
+    const parsedAmount = Number(editTxAmount.replace(',', '.'));
+    if (!parsedAmount || parsedAmount <= 0 || Number.isNaN(parsedAmount)) {
+      setStatusMsg('Ingresá un monto válido mayor a 0.');
+      return;
+    }
+    if (!editTxAccountId) {
+      setStatusMsg('Seleccioná una cuenta principal.');
+      return;
+    }
+    if (editTxType === 'transfer' && (!editTxDestAccountId || editTxDestAccountId === editTxAccountId)) {
+      setStatusMsg('Seleccioná una cuenta destino diferente a la cuenta origen.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const occurredAt = editTxDate
+        ? `${editTxDate}T${editingTx.occurredAt.slice(11) || '12:00:00.000Z'}`
+        : editingTx.occurredAt;
+      const payload: Record<string, unknown> = {
+        type: editTxType,
+        status: editTxStatus,
+        accountId: editTxAccountId,
+        amount: Number(parsedAmount.toFixed(2)),
+        currency: editTxCurrency,
+        occurredAt,
+        description: editTxDesc.trim().slice(0, 200) || 'Movimiento',
+        merchant: editTxMerchant.trim().slice(0, 120),
+        notes: editTxNotes.trim().slice(0, 300)
+      };
+      if (editTxType === 'transfer') {
+        payload.destinationAccountId = editTxDestAccountId;
+        payload.categoryId = '';
+      } else {
+        payload.categoryId = editTxCategoryId || '';
+      }
+      await updateDoc(doc(db, 'transactions', editingTx.id), payload);
+      setEditingTx(null);
+      setStatusMsg('Movimiento actualizado correctamente.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `transactions/${editingTx.id}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleUpdateCategory(catId: string) {
     const name = editCatName.trim();
     if (!name) return;
@@ -1694,20 +1801,71 @@ export default function App() {
                     <div className="space-y-3">
                       {accounts.map((acc) => {
                         const bal = computeAccountBalance(acc, transactions);
+                        const isMpAcc =
+                          acc.id === mpAccountId ||
+                          acc.name.toLowerCase().includes('mercado pago') ||
+                          (acc.institution || '').toLowerCase().includes('mercado pago');
+                        const mpDiff =
+                          isMpAcc && mpLiveBalance
+                            ? Number((mpLiveBalance.availableBalance - bal).toFixed(2))
+                            : null;
                         return (
                           <div
                             key={acc.id}
-                            className="flex items-center justify-between p-3 rounded-xl bg-slate-950/60 border border-slate-800/80"
+                            className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2"
                           >
-                            <div>
-                              <p className="font-medium text-sm">{acc.name}</p>
-                              <p className="text-xs text-slate-400">
-                                {acc.institution || acc.type} · {acc.currency}
-                              </p>
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-medium text-sm truncate">{acc.name}</p>
+                                <p className="text-xs text-slate-400">
+                                  {acc.institution || acc.type} · {acc.currency}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                {isMpAcc && (
+                                  <button
+                                    type="button"
+                                    disabled={mpBalanceBusy}
+                                    onClick={handleFetchMpBalance}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-medium flex items-center gap-1 transition disabled:opacity-50"
+                                    title="Consultar saldo real actual en Mercado Pago y calcular diferencia"
+                                  >
+                                    <RefreshCw className={`h-3 w-3 ${mpBalanceBusy ? 'animate-spin' : ''}`} />
+                                    Saldo MP
+                                  </button>
+                                )}
+                                <span className={`font-semibold ${bal >= 0 ? 'text-slate-100' : 'text-rose-400'}`}>
+                                  {formatMoney(bal, acc.currency)}
+                                </span>
+                              </div>
                             </div>
-                            <span className={`font-semibold ${bal >= 0 ? 'text-slate-100' : 'text-rose-400'}`}>
-                              {formatMoney(bal, acc.currency)}
-                            </span>
+                            {isMpAcc && mpLiveBalance && mpDiff !== null && (
+                              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-slate-400">
+                                  Saldo real MP:{' '}
+                                  <strong className="text-slate-100">
+                                    {formatMoney(mpLiveBalance.availableBalance, mpLiveBalance.currency)}
+                                  </strong>
+                                  {mpLiveBalance.unavailableBalance > 0 && (
+                                    <span className="text-[11px] text-slate-500">
+                                      {' '}
+                                      (+{formatMoney(mpLiveBalance.unavailableBalance, mpLiveBalance.currency)} a liberar)
+                                    </span>
+                                  )}
+                                </span>
+                                <span
+                                  className={`font-semibold px-2 py-0.5 rounded-full ${
+                                    Math.abs(mpDiff) < 0.01
+                                      ? 'bg-emerald-500/15 text-emerald-300'
+                                      : 'bg-amber-500/15 text-amber-300'
+                                  }`}
+                                >
+                                  {Math.abs(mpDiff) < 0.01
+                                    ? 'Conciliado ✓'
+                                    : `Dif: ${mpDiff > 0 ? '+' : ''}${formatMoney(mpDiff, acc.currency)}`}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
@@ -2411,6 +2569,15 @@ export default function App() {
                           </button>
                         )}
                         <button
+                          type="button"
+                          onClick={() => openEditTxModal(tx)}
+                          className="p-2 rounded-lg text-slate-300 active:bg-slate-800 active:text-emerald-300"
+                          aria-label="Editar"
+                          title="Editar movimiento"
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                        <button
                           onClick={() => handleDeleteTx(tx.id)}
                           className="p-2 rounded-lg text-slate-400 active:bg-slate-800 active:text-rose-400"
                           aria-label="Eliminar"
@@ -2470,6 +2637,14 @@ export default function App() {
                               <Receipt className="h-4 w-4 inline" />
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => openEditTxModal(tx)}
+                            className="p-1.5 text-slate-300 hover:text-emerald-300 mr-1"
+                            title="Editar movimiento"
+                          >
+                            <Pencil className="h-4 w-4 inline" />
+                          </button>
                           <button
                             onClick={() => handleDeleteTx(tx.id)}
                             className="p-1.5 text-slate-400 hover:text-rose-400"
@@ -3918,6 +4093,208 @@ export default function App() {
           </div>
         );
       })()}
+      {/* Modal de edición completa de movimiento */}
+      {editingTx && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end md:items-center justify-center md:p-4"
+          onClick={() => setEditingTx(null)}
+        >
+          <form
+            onSubmit={handleSaveEditTx}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full md:max-w-lg rounded-t-3xl md:rounded-2xl bg-slate-900 border-t md:border border-slate-800 p-5 pb-8 md:pb-5 space-y-3 max-h-[92dvh] overflow-y-auto shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-base">Editar movimiento</h3>
+              <button
+                type="button"
+                onClick={() => setEditingTx(null)}
+                className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['expense', 'income', 'refund', 'transfer'] as TransactionType[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setEditTxType(t)}
+                  className={`py-2 rounded-xl text-xs font-semibold border ${
+                    editTxType === t
+                      ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  {t === 'expense'
+                    ? 'Gasto'
+                    : t === 'income'
+                      ? 'Ingreso'
+                      : t === 'refund'
+                        ? 'Reintegro'
+                        : 'Transferencia'}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Cuenta principal</label>
+                <select
+                  required
+                  value={editTxAccountId}
+                  onChange={(e) => setEditTxAccountId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                >
+                  <option value="">Elegir cuenta...</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {editTxType === 'transfer' ? (
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Cuenta destino</label>
+                  <select
+                    required
+                    value={editTxDestAccountId}
+                    onChange={(e) => setEditTxDestAccountId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                  >
+                    <option value="">Elegir destino...</option>
+                    {accounts
+                      .filter((a) => a.id !== editTxAccountId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.currency})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Categoría</label>
+                  <select
+                    value={editTxCategoryId}
+                    onChange={(e) => setEditTxCategoryId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                  >
+                    <option value="">Sin categoría</option>
+                    {categories
+                      .filter((c) => c.type === (editTxType === 'income' ? 'income' : 'expense'))
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div className="col-span-2">
+                <label className="block text-[11px] text-slate-400 mb-1">Monto</label>
+                <input
+                  required
+                  type="number"
+                  step="0.01"
+                  value={editTxAmount}
+                  onChange={(e) => setEditTxAmount(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Moneda</label>
+                <select
+                  value={editTxCurrency}
+                  onChange={(e) => setEditTxCurrency(e.target.value as CurrencyCode)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                >
+                  <option value="ARS">ARS</option>
+                  <option value="USD">USD</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Fecha</label>
+                <input
+                  type="date"
+                  required
+                  value={editTxDate}
+                  onChange={(e) => setEditTxDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Estado</label>
+                <select
+                  value={editTxStatus}
+                  onChange={(e) => setEditTxStatus(e.target.value as Transaction['status'])}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+                >
+                  <option value="confirmed">Confirmado</option>
+                  <option value="pending">Pendiente (Bandeja)</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Descripción</label>
+              <input
+                type="text"
+                required
+                value={editTxDesc}
+                onChange={(e) => setEditTxDesc(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Comercio / Destinatario</label>
+              <input
+                type="text"
+                value={editTxMerchant}
+                onChange={(e) => setEditTxMerchant(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Observaciones</label>
+              <input
+                type="text"
+                value={editTxNotes}
+                onChange={(e) => setEditTxNotes(e.target.value)}
+                placeholder="Notas opcionales..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingTx(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs disabled:opacity-50"
+              >
+                Guardar cambios
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
