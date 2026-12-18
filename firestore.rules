@@ -104,7 +104,7 @@ service cloud.firestore {
           'amount', 'currency', 'exchangeRate', 'occurredAt', 'statementMonth',
           'description', 'merchant', 'notes', 'installmentPlanId', 'installmentNumber',
           'installmentTotal', 'source', 'externalId', 'idempotencyHash',
-          'operationNumber', 'counterpartyCbuCvu', 'counterpartyAlias', 'hasReceipt', 'createdAt'
+          'operationNumber', 'counterpartyCbuCvu', 'counterpartyAlias', 'hasReceipt', 'linkedTransactionId', 'createdAt'
         ])
         && data.ownerId is string && data.ownerId.size() <= 128
         && data.type in ['income', 'expense', 'transfer', 'refund']

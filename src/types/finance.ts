@@ -80,6 +80,7 @@ export interface Transaction {
   counterpartyCbuCvu?: string;
   counterpartyAlias?: string;
   hasReceipt?: boolean;
+  linkedTransactionId?: string;
   createdAt: string;
 }
 

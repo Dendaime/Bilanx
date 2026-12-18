@@ -136,6 +136,8 @@ export default function App() {
   const [inboxAmountDraft, setInboxAmountDraft] = useState('');
   const [inboxDescDraft, setInboxDescDraft] = useState('');
   const [inboxTypeDraft, setInboxTypeDraft] = useState<TransactionType>('expense');
+  const [inboxLinkedIdDraft, setInboxLinkedIdDraft] = useState('');
+  const [txLinkedId, setTxLinkedId] = useState('');
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
   const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
@@ -539,13 +541,19 @@ export default function App() {
           account?.type === 'credit_card'
             ? computeStatementMonth(occurredAt, account.closingDay || 25)
             : undefined;
+        const linkedTx =
+          txType === 'refund' && txLinkedId
+            ? transactions.find((t) => t.id === txLinkedId)
+            : undefined;
+        const resolvedCatId = txCategoryId || linkedTx?.categoryId || '';
         await addDoc(collection(db, 'transactions'), {
           ownerId: u.uid,
           type: txType,
           status: 'confirmed',
           accountId: txAccountId,
           ...(txType === 'transfer' ? { destinationAccountId: txDestAccountId } : {}),
-          ...(txType !== 'transfer' && txCategoryId ? { categoryId: txCategoryId } : {}),
+          ...(txType !== 'transfer' && resolvedCatId ? { categoryId: resolvedCatId } : {}),
+          ...(txType === 'refund' && txLinkedId ? { linkedTransactionId: txLinkedId } : {}),
           amount,
           currency: txCurrency,
           ...(rate ? { exchangeRate: rate } : {}),
@@ -564,6 +572,7 @@ export default function App() {
       setTxDesc('');
       setTxMerchant('');
       setTxInstallments('1');
+      setTxLinkedId('');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'transactions');
     } finally {
@@ -836,7 +845,8 @@ export default function App() {
     amountStr: string,
     description: string,
     type: TransactionType,
-    notes: string
+    notes: string,
+    linkedTransactionId?: string
   ) {
     const parsedAmount = Number(amountStr.replace(',', '.'));
     if (!parsedAmount || parsedAmount <= 0 || Number.isNaN(parsedAmount)) {
@@ -845,12 +855,23 @@ export default function App() {
     }
     setBusy(true);
     try {
-      await updateDoc(doc(db, 'transactions', txId), {
+      const linkedTx =
+        type === 'refund' && linkedTransactionId
+          ? transactions.find((t) => t.id === linkedTransactionId)
+          : undefined;
+      const updatePayload: Record<string, unknown> = {
         amount: Number(parsedAmount.toFixed(2)),
         description: description.trim().slice(0, 200) || 'Movimiento',
         type,
         notes: notes.trim().slice(0, 300)
-      });
+      };
+      if (type === 'refund' && linkedTransactionId) {
+        updatePayload.linkedTransactionId = linkedTransactionId;
+        if (linkedTx?.categoryId) {
+          updatePayload.categoryId = linkedTx.categoryId;
+        }
+      }
+      await updateDoc(doc(db, 'transactions', txId), updatePayload);
       setStatusMsg('Movimiento actualizado en Bandeja.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `transactions/${txId}`);
@@ -1908,6 +1929,15 @@ export default function App() {
                                   Obs: {tx.notes}
                                 </p>
                               )}
+                              {tx.linkedTransactionId && (() => {
+                                const linked = transactions.find((t) => t.id === tx.linkedTransactionId);
+                                if (!linked) return null;
+                                return (
+                                  <p className="text-xs text-emerald-300/90 truncate">
+                                    Netea: <strong>{linked.description}</strong> ({formatMoney(linked.amount, linked.currency)} · {linked.occurredAt.slice(0, 10)})
+                                  </p>
+                                );
+                              })()}
                             </div>
                           </div>
 
@@ -1996,6 +2026,7 @@ export default function App() {
                                     setInboxAmountDraft(String(tx.amount));
                                     setInboxDescDraft(tx.description);
                                     setInboxTypeDraft(tx.type);
+                                    setInboxLinkedIdDraft(tx.linkedTransactionId || '');
                                   }
                                 }}
                                 className={`h-9 w-9 rounded-xl border flex items-center justify-center transition ${
@@ -2052,6 +2083,25 @@ export default function App() {
                               </select>
                             </div>
 
+                            {inboxTypeDraft === 'refund' && (
+                              <select
+                                value={inboxLinkedIdDraft}
+                                onChange={(e) => setInboxLinkedIdDraft(e.target.value)}
+                                className="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
+                              >
+                                <option value="">Vincular con gasto a netear (opcional)...</option>
+                                {transactions
+                                  .filter((t) => t.id !== tx.id && t.type === 'expense')
+                                  .slice(0, 60)
+                                  .map((t) => (
+                                    <option key={t.id} value={t.id}>
+                                      {t.occurredAt.slice(0, 10)} · {t.description} · {formatMoney(t.amount, t.currency)} (
+                                      {t.status === 'confirmed' ? 'Confirmado' : 'En Bandeja'})
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
+
                             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                               <input
                                 type="text"
@@ -2069,7 +2119,8 @@ export default function App() {
                                     inboxAmountDraft,
                                     inboxDescDraft,
                                     inboxTypeDraft,
-                                    inboxNotesDraft
+                                    inboxNotesDraft,
+                                    inboxLinkedIdDraft
                                   )
                                 }
                                 className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 font-semibold text-xs shrink-0"
@@ -3312,6 +3363,25 @@ export default function App() {
                   .map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}
+                    </option>
+                  ))}
+              </select>
+            )}
+
+            {txType === 'refund' && (
+              <select
+                value={txLinkedId}
+                onChange={(e) => setTxLinkedId(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sm"
+              >
+                <option value="">Vincular con gasto a netear (opcional)...</option>
+                {transactions
+                  .filter((t) => t.type === 'expense')
+                  .slice(0, 60)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.occurredAt.slice(0, 10)} · {t.description} · {formatMoney(t.amount, t.currency)} (
+                      {t.status === 'confirmed' ? 'Confirmado' : 'En Bandeja'})
                     </option>
                   ))}
               </select>
