@@ -196,6 +196,9 @@ export default function App() {
     missingInBilanx: Array<(typeof recRows)[number]>;
     extraInBilanx: Transaction[];
   } | null>(null);
+  const [recSelectedRealId, setRecSelectedRealId] = useState<string | null>(null);
+  const [recSelectedBilanxId, setRecSelectedBilanxId] = useState<string | null>(null);
+  const [recOnlyUnmatched, setRecOnlyUnmatched] = useState(false);
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
   const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
@@ -1313,6 +1316,37 @@ export default function App() {
     } finally {
       setRecBusy(false);
     }
+  }
+
+  function handleManualMatch(realId: string, bilanxId: string) {
+    setRecResult((prev) => {
+      if (!prev) return null;
+      const statementRow = prev.missingInBilanx.find((r) => r.externalId === realId);
+      const bilanxTx = prev.extraInBilanx.find((t) => t.id === bilanxId);
+      if (!statementRow || !bilanxTx) return prev;
+      return {
+        matched: [...prev.matched, { statement: statementRow, bilanx: bilanxTx }],
+        missingInBilanx: prev.missingInBilanx.filter((r) => r.externalId !== realId),
+        extraInBilanx: prev.extraInBilanx.filter((t) => t.id !== bilanxId)
+      };
+    });
+    setRecSelectedRealId(null);
+    setRecSelectedBilanxId(null);
+    setRecStatus('Movimientos vinculados manualmente.');
+  }
+
+  function handleUnmatch(bilanxId: string) {
+    setRecResult((prev) => {
+      if (!prev) return null;
+      const pair = prev.matched.find((m) => m.bilanx.id === bilanxId);
+      if (!pair) return prev;
+      return {
+        matched: prev.matched.filter((m) => m.bilanx.id !== bilanxId),
+        missingInBilanx: [pair.statement, ...prev.missingInBilanx],
+        extraInBilanx: [pair.bilanx, ...prev.extraInBilanx]
+      };
+    });
+    setRecStatus('Vínculo deshecho.');
   }
 
   async function handleUpdateCategory(catId: string) {
@@ -4576,18 +4610,54 @@ export default function App() {
           </form>
         </div>
       )}
-      {/* Modal Modo Conciliación */}
-      {showReconcileModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
-          <div className="w-full max-w-4xl max-h-[92dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+      {/* Modal Modo Conciliación (estilo Concilens lado a lado) */}
+      {showReconcileModal && (() => {
+        const recAcc = accounts.find((a) => a.id === recAccountId);
+        const recCurrency: CurrencyCode = recAcc?.currency || 'ARS';
+
+        const getDir = (t: Transaction): 'income' | 'expense' => {
+          if (t.type === 'income' || t.type === 'refund') return 'income';
+          if (t.type === 'transfer') return t.destinationAccountId === recAccountId ? 'income' : 'expense';
+          return 'expense';
+        };
+
+        const allRealRows = recResult
+          ? [...recResult.missingInBilanx, ...recResult.matched.map((m) => m.statement)]
+          : [];
+        const allBilanxTxs = recResult
+          ? [...recResult.extraInBilanx, ...recResult.matched.map((m) => m.bilanx)]
+          : [];
+
+        const realIncome = allRealRows.filter((r) => r.type === 'income').reduce((s, r) => s + r.amount, 0);
+        const realExpense = allRealRows.filter((r) => r.type === 'expense').reduce((s, r) => s + r.amount, 0);
+        const realNet = realIncome - realExpense;
+
+        const bilanxIncome = allBilanxTxs.filter((t) => getDir(t) === 'income').reduce((s, t) => s + t.amount, 0);
+        const bilanxExpense = allBilanxTxs.filter((t) => getDir(t) === 'expense').reduce((s, t) => s + t.amount, 0);
+        const bilanxNet = bilanxIncome - bilanxExpense;
+        const netDiff = Number((realNet - bilanxNet).toFixed(2));
+
+        const matchedByRealId = new Map(recResult?.matched.map((m) => [m.statement.externalId, m.bilanx]) || []);
+        const matchedByBilanxId = new Map(recResult?.matched.map((m) => [m.bilanx.id, m.statement]) || []);
+
+        const displayedReal = (recOnlyUnmatched ? recResult?.missingInBilanx || [] : allRealRows)
+          .slice()
+          .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+        const displayedBilanx = (recOnlyUnmatched ? recResult?.extraInBilanx || [] : allBilanxTxs)
+          .slice()
+          .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+
+        return (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-5">
+          <div className="w-full max-w-6xl max-h-[94dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-base flex items-center gap-2">
                   <Scale className="h-4 w-4 text-emerald-400" />
                   Modo Conciliación
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Compará tu extracto (Excel/CSV o capturas/PDF) contra los movimientos cargados en Bilanx para detectar diferencias.
+                  Hacé clic en un movimiento real (izquierda) y uno de Bilanx (derecha) para vincularlos manualmente.
                 </p>
               </div>
               <button
@@ -4599,12 +4669,14 @@ export default function App() {
               </button>
             </div>
 
-            <div className="p-4 sm:p-5 border-b border-slate-800 space-y-3 bg-slate-950/40">
+            <div className="p-4 border-b border-slate-800 space-y-3 bg-slate-950/40">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                 <select
                   value={recAccountId}
                   onChange={(e) => {
                     setRecAccountId(e.target.value);
+                    setRecSelectedRealId(null);
+                    setRecSelectedBilanxId(null);
                     if (recRows.length > 0 && e.target.value) {
                       runReconciliation(e.target.value, recFrom, recTo, recRows);
                     }
@@ -4645,147 +4717,268 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">
-                  <FileSpreadsheet className="h-4 w-4" />
-                  {recBusy ? 'Analizando...' : 'Adjuntar Excel / CSV o Capturas / PDF'}
-                  <input
-                    type="file"
-                    multiple
-                    accept=".xlsx,.xls,.csv,image/*,application/pdf"
-                    onChange={handleReconcileFiles}
-                    className="hidden"
-                    disabled={recBusy}
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">
+                    <FileSpreadsheet className="h-4 w-4" />
+                    {recBusy ? 'Analizando...' : 'Adjuntar Excel / CSV o Capturas / PDF'}
+                    <input
+                      type="file"
+                      multiple
+                      accept=".xlsx,.xls,.csv,image/*,application/pdf"
+                      onChange={handleReconcileFiles}
+                      className="hidden"
+                      disabled={recBusy}
+                    />
+                  </label>
+                  {recResult && (
+                    <button
+                      type="button"
+                      onClick={() => setRecOnlyUnmatched((v) => !v)}
+                      className={`px-3 py-2 rounded-xl border text-xs font-medium transition ${
+                        recOnlyUnmatched
+                          ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {recOnlyUnmatched ? 'Mostrando solo sin vincular' : 'Mostrar solo sin vincular'}
+                    </button>
+                  )}
+                </div>
                 {recStatus && <span className="text-xs text-slate-300">{recStatus}</span>}
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
-              {!recResult ? (
-                <div className="text-center py-10 text-sm text-slate-400">
-                  Elegí la cuenta, el rango de fechas y adjuntá el archivo o una o más capturas del resumen para iniciar la conciliación.
+            {!recResult ? (
+              <div className="flex-1 flex items-center justify-center p-10 text-sm text-slate-400 text-center">
+                Elegí la cuenta, el rango de fechas y adjuntá el archivo o una o más capturas del resumen para iniciar la conciliación lado a lado.
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {/* Resumen comparativo de totales por tipo */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Ingresos (Real vs Bilanx)</p>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400">Real:</span>
+                      <span className="font-semibold text-emerald-300 tabular-nums">{formatMoney(realIncome, recCurrency)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400">Bilanx:</span>
+                      <span className="font-semibold text-slate-100 tabular-nums">{formatMoney(bilanxIncome, recCurrency)}</span>
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
+                    <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Gastos (Real vs Bilanx)</p>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400">Real:</span>
+                      <span className="font-semibold text-rose-300 tabular-nums">{formatMoney(realExpense, recCurrency)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-400">Bilanx:</span>
+                      <span className="font-semibold text-slate-100 tabular-nums">{formatMoney(bilanxExpense, recCurrency)}</span>
+                    </div>
+                  </div>
+                  <div className={`p-3 rounded-xl border space-y-1 ${Math.abs(netDiff) < 0.05 ? 'bg-emerald-500/10 border-emerald-500/35' : 'bg-amber-500/10 border-amber-500/35'}`}>
+                    <p className="text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Diferencia Neta ({recResult.matched.length} OK)</p>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">Neto Real / Bilanx:</span>
+                      <span className="tabular-nums text-slate-200">{formatMoney(realNet, recCurrency)} / {formatMoney(bilanxNet, recCurrency)}</span>
+                    </div>
+                    <p className={`text-sm font-bold tabular-nums ${Math.abs(netDiff) < 0.05 ? 'text-emerald-300' : 'text-amber-300'}`}>
+                      {Math.abs(netDiff) < 0.05 ? 'Conciliado ✓' : `Dif: ${netDiff > 0 ? '+' : ''}${formatMoney(netDiff, recCurrency)}`}
+                    </p>
+                  </div>
                 </div>
-              ) : (
-                <>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-                      <p className="text-[11px] text-emerald-300 font-semibold">Conciliados</p>
-                      <p className="text-xl font-bold text-emerald-300 mt-0.5">{recResult.matched.length}</p>
+
+                {/* Dos columnas lado a lado */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                  {/* Columna Izquierda: REAL */}
+                  <div className="rounded-2xl bg-slate-950/60 border border-slate-800 overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/70 flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                        Movimientos reales ({displayedReal.length})
+                      </h4>
+                      <span className="text-[11px] text-amber-300">
+                        {recResult.missingInBilanx.length} sin vincular
+                      </span>
                     </div>
-                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
-                      <p className="text-[11px] text-amber-300 font-semibold">En resumen, faltan en Bilanx</p>
-                      <p className="text-xl font-bold text-amber-300 mt-0.5">{recResult.missingInBilanx.length}</p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30">
-                      <p className="text-[11px] text-rose-300 font-semibold">En Bilanx, no en resumen</p>
-                      <p className="text-xl font-bold text-rose-300 mt-0.5">{recResult.extraInBilanx.length}</p>
+                    <div className="p-2.5 space-y-2 max-h-[52dvh] overflow-y-auto">
+                      {displayedReal.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-6 text-center">Sin movimientos para mostrar.</p>
+                      ) : (
+                        displayedReal.map((r) => {
+                          const linkedTx = matchedByRealId.get(r.externalId);
+                          const isSelected = recSelectedRealId === r.externalId;
+                          return (
+                            <div
+                              key={r.externalId}
+                              onClick={() => {
+                                if (linkedTx) return;
+                                if (recSelectedBilanxId) {
+                                  handleManualMatch(r.externalId, recSelectedBilanxId);
+                                } else {
+                                  setRecSelectedRealId(isSelected ? null : r.externalId);
+                                }
+                              }}
+                              className={`p-2.5 rounded-xl border text-xs transition ${
+                                linkedTx
+                                  ? 'bg-emerald-500/8 border-emerald-500/30'
+                                  : isSelected
+                                    ? 'bg-sky-500/15 border-sky-400 cursor-pointer'
+                                    : 'bg-slate-900/70 border-slate-800 hover:border-amber-500/50 cursor-pointer'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-medium text-slate-100 truncate">{r.description}</p>
+                                  <p className="text-[11px] text-slate-400">
+                                    {r.occurredAt.slice(0, 10)} · {r.type === 'income' ? 'Ingreso' : 'Gasto'}
+                                  </p>
+                                </div>
+                                <span className={`font-semibold tabular-nums shrink-0 ${r.type === 'income' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                  {r.type === 'income' ? '+' : '-'}{formatMoney(r.amount, r.currency)}
+                                </span>
+                              </div>
+                              <div className="mt-2 flex items-center justify-between gap-2">
+                                {linkedTx ? (
+                                  <>
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 truncate">
+                                      ✓ Vinculado: {linkedTx.description}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleUnmatch(linkedTx.id);
+                                      }}
+                                      className="text-[10px] text-rose-300 hover:underline shrink-0"
+                                    >
+                                      Desvincular
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="text-[10px] text-amber-300">
+                                      {isSelected ? 'Seleccionado · elegí uno a la derecha' : 'Clic para vincular'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={recBusy}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleAddMissingRecRow(r);
+                                      }}
+                                      className="px-2 py-0.5 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[10px] shrink-0"
+                                    >
+                                      + Bandeja
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
                   </div>
 
-                  {/* Faltantes en Bilanx */}
-                  {recResult.missingInBilanx.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
-                        En el resumen, pero NO encontrados en Bilanx ({recResult.missingInBilanx.length})
+                  {/* Columna Derecha: BILANX */}
+                  <div className="rounded-2xl bg-slate-950/60 border border-slate-800 overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/70 flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                        Registrado en Bilanx ({displayedBilanx.length})
                       </h4>
-                      <div className="space-y-2">
-                        {recResult.missingInBilanx.map((r) => (
-                          <div
-                            key={r.externalId}
-                            className="p-3 rounded-xl bg-slate-950/70 border border-amber-500/30 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-slate-100 truncate">{r.description}</p>
-                              <p className="text-[11px] text-slate-400">
-                                {r.occurredAt.slice(0, 10)} · {r.type === 'income' ? 'Ingreso' : 'Gasto'}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-3 shrink-0">
-                              <span className={`text-xs font-semibold tabular-nums ${r.type === 'income' ? 'text-emerald-300' : 'text-rose-300'}`}>
-                                {r.type === 'income' ? '+' : '-'}{formatMoney(r.amount, r.currency)}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={recBusy}
-                                onClick={() => handleAddMissingRecRow(r)}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[11px] disabled:opacity-50"
-                              >
-                                + Bandeja
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                      <span className="text-[11px] text-rose-300">
+                        {recResult.extraInBilanx.length} sin vincular
+                      </span>
                     </div>
-                  )}
-
-                  {/* Sobrantes en Bilanx */}
-                  {recResult.extraInBilanx.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-rose-300">
-                        En Bilanx, pero NO encontrados en el resumen ({recResult.extraInBilanx.length})
-                      </h4>
-                      <div className="space-y-2">
-                        {recResult.extraInBilanx.map((t) => (
-                          <div
-                            key={t.id}
-                            className="p-3 rounded-xl bg-slate-950/70 border border-rose-500/30 flex items-center justify-between gap-3"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-slate-100 truncate">{t.description}</p>
-                              <p className="text-[11px] text-slate-400">
-                                {t.occurredAt.slice(0, 10)} · {formatTxType(t.type)} · {formatTxStatus(t.status)}
-                              </p>
+                    <div className="p-2.5 space-y-2 max-h-[52dvh] overflow-y-auto">
+                      {displayedBilanx.length === 0 ? (
+                        <p className="text-xs text-slate-500 py-6 text-center">Sin movimientos para mostrar.</p>
+                      ) : (
+                        displayedBilanx.map((t) => {
+                          const linkedReal = matchedByBilanxId.get(t.id);
+                          const isSelected = recSelectedBilanxId === t.id;
+                          const dir = getDir(t);
+                          return (
+                            <div
+                              key={t.id}
+                              onClick={() => {
+                                if (linkedReal) return;
+                                if (recSelectedRealId) {
+                                  handleManualMatch(recSelectedRealId, t.id);
+                                } else {
+                                  setRecSelectedBilanxId(isSelected ? null : t.id);
+                                }
+                              }}
+                              className={`p-2.5 rounded-xl border text-xs transition ${
+                                linkedReal
+                                  ? 'bg-emerald-500/8 border-emerald-500/30'
+                                  : isSelected
+                                    ? 'bg-sky-500/15 border-sky-400 cursor-pointer'
+                                    : 'bg-slate-900/70 border-slate-800 hover:border-rose-500/50 cursor-pointer'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-medium text-slate-100 truncate">{t.description}</p>
+                                  <p className="text-[11px] text-slate-400">
+                                    {t.occurredAt.slice(0, 10)} · {formatTxType(t.type)} · {formatTxStatus(t.status)}
+                                  </p>
+                                </div>
+                                <span className={`font-semibold tabular-nums shrink-0 ${dir === 'income' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                  {dir === 'income' ? '+' : '-'}{formatMoney(t.amount, t.currency)}
+                                </span>
+                              </div>
+                              <div className="mt-2 flex items-center justify-between gap-2">
+                                {linkedReal ? (
+                                  <>
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 truncate">
+                                      ✓ Vinculado: {linkedReal.description}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleUnmatch(t.id);
+                                      }}
+                                      className="text-[10px] text-rose-300 hover:underline shrink-0"
+                                    >
+                                      Desvincular
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="text-[10px] text-rose-300">
+                                      {isSelected ? 'Seleccionado · elegí uno a la izquierda' : 'Clic para vincular'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openEditTxModal(t);
+                                      }}
+                                      className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
+                                      title="Editar movimiento"
+                                    >
+                                      <Pencil className="h-3 w-3" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-xs font-semibold tabular-nums text-slate-100">
-                                {formatMoney(t.amount, t.currency)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => openEditTxModal(t)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-                                title="Editar movimiento"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                          );
+                        })
+                      )}
                     </div>
-                  )}
-
-                  {/* Conciliados */}
-                  {recResult.matched.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                        Conciliados correctamente ({recResult.matched.length})
-                      </h4>
-                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                        {recResult.matched.map(({ statement, bilanx }) => (
-                          <div
-                            key={bilanx.id}
-                            className="px-3 py-2 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between gap-3 text-xs"
-                          >
-                            <span className="text-slate-300 truncate">
-                              {statement.occurredAt.slice(0, 10)} · {bilanx.description}
-                            </span>
-                            <span className="font-semibold text-emerald-300 tabular-nums shrink-0">
-                              {formatMoney(bilanx.amount, bilanx.currency)} ✓
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }
