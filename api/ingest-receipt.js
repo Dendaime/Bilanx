@@ -190,6 +190,19 @@ REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}).
 
     const canStoreReceipt = typeof imageBase64 === 'string' && imageBase64.length <= 900000;
 
+    const rawDesc = String(extracted.description || extracted.merchant || 'Comprobante importado').trim();
+    const isTransferLike =
+      isOwnTransfer ||
+      extracted.suggestedType === 'transfer' ||
+      rawDesc.toLowerCase().includes('transferencia');
+    const enrichedDescription = isOwnTransfer
+      ? `Transferencia propia: ${originAccount.name} → ${matchedDest.name}`
+      : isTransferLike && txType === 'expense'
+        ? rawDesc.toLowerCase().includes('tercero')
+          ? rawDesc
+          : `Transferencia a terceros: ${extracted.merchant || rawDesc}`
+        : rawDesc;
+
     const txData = {
       ownerId: uid,
       type: txType,
@@ -200,7 +213,7 @@ REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}).
       amount,
       currency: extracted.currency === 'USD' ? 'USD' : 'ARS',
       occurredAt,
-      description: String(extracted.description || extracted.merchant || 'Comprobante importado').slice(0, 200),
+      description: enrichedDescription.slice(0, 200),
       merchant: String(extracted.merchant || '').slice(0, 120),
       source: 'receipt_ai',
       externalId: String(extracted.operationNumber || docId).slice(0, 128),

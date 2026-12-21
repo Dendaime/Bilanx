@@ -2582,6 +2582,21 @@ export default function App() {
                                 >
                                   {formatTxType(tx.type)}
                                 </span>
+                                {tx.type === 'transfer' && (() => {
+                                  const originName = accounts.find((a) => a.id === tx.accountId)?.name || 'Origen';
+                                  const destName = tx.destinationAccountId
+                                    ? accounts.find((a) => a.id === tx.destinationAccountId)?.name
+                                    : null;
+                                  return destName ? (
+                                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 whitespace-nowrap font-medium">
+                                      Propia: {originName} → {destName}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 whitespace-nowrap font-medium">
+                                      Terceros{tx.merchant ? `: ${tx.merchant}` : ''}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                               <p className="font-medium text-sm text-slate-100 truncate">{tx.description}</p>
                               <p className="text-lg font-bold text-slate-100">
@@ -2617,7 +2632,7 @@ export default function App() {
                                 void updatePendingAccount(tx.id, e.target.value);
                               }}
                               className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs max-w-[160px]"
-                              title="Cuenta asignada"
+                              title={tx.type === 'transfer' ? 'Cuenta origen' : 'Cuenta asignada'}
                             >
                               {accounts.map((a) => (
                                 <option key={a.id} value={a.id}>
@@ -2626,6 +2641,28 @@ export default function App() {
                               ))}
                               <option value="__create_account__">+ Crear nueva cuenta...</option>
                             </select>
+                            {tx.type === 'transfer' && (
+                              <select
+                                value={tx.destinationAccountId || ''}
+                                onChange={(e) => {
+                                  const destId = e.target.value;
+                                  void updateDoc(doc(db, 'transactions', tx.id), {
+                                    destinationAccountId: destId ? destId : deleteField()
+                                  });
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-sky-500/40 text-xs max-w-[175px]"
+                                title="Cuenta destino (vacío = terceros)"
+                              >
+                                <option value="">→ Terceros (externo)</option>
+                                {accounts
+                                  .filter((a) => a.id !== tx.accountId)
+                                  .map((a) => (
+                                    <option key={a.id} value={a.id}>
+                                      → {a.name}
+                                    </option>
+                                  ))}
+                              </select>
+                            )}
                             {tx.type !== 'transfer' && (
                               <select
                                 value={tx.categoryId || ''}
