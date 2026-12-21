@@ -37,6 +37,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Save,
   Scale,
   Search,
   SlidersHorizontal,
@@ -196,9 +197,43 @@ export default function App() {
     missingInBilanx: Array<(typeof recRows)[number]>;
     extraInBilanx: Transaction[];
   } | null>(null);
-  const [recSelectedRealId, setRecSelectedRealId] = useState<string | null>(null);
-  const [recSelectedBilanxId, setRecSelectedBilanxId] = useState<string | null>(null);
+  const [recGroups, setRecGroups] = useState<
+    Array<{ id: string; realIds: string[]; bilanxIds: string[] }>
+  >([]);
+  const [recSelectedRealIds, setRecSelectedRealIds] = useState<string[]>([]);
+  const [recSelectedBilanxIds, setRecSelectedBilanxIds] = useState<string[]>([]);
   const [recOnlyUnmatched, setRecOnlyUnmatched] = useState(false);
+
+  // Filtros y orden por columna en Conciliación
+  const [recRealSearch, setRecRealSearch] = useState('');
+  const [recRealType, setRecRealType] = useState<'all' | 'income' | 'expense'>('all');
+  const [recRealSort, setRecRealSort] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
+  const [recBilanxSearch, setRecBilanxSearch] = useState('');
+  const [recBilanxType, setRecBilanxType] = useState<'all' | 'income' | 'expense' | 'transfer' | 'refund'>('all');
+  const [recBilanxSort, setRecBilanxSort] = useState<'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc'>('date_desc');
+
+  // Conciliaciones guardadas en el mismo módulo
+  type SavedReconciliation = {
+    id: string;
+    name: string;
+    accountId: string;
+    accountName: string;
+    from: string;
+    to: string;
+    savedAt: string;
+    rows: typeof recRows;
+    groups: Array<{ id: string; realIds: string[]; bilanxIds: string[] }>;
+  };
+  const [showSavedRecs, setShowSavedRecs] = useState(false);
+  const [savedRecs, setSavedRecs] = useState<SavedReconciliation[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('bilanx-reconciliations');
+      return raw ? (JSON.parse(raw) as SavedReconciliation[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
   const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
@@ -1200,6 +1235,15 @@ export default function App() {
 
     const extraInBilanx = periodTxs.filter((t) => !usedBilanxIds.has(t.id));
     setRecResult({ matched, missingInBilanx, extraInBilanx });
+    setRecGroups(
+      matched.map((m, i) => ({
+        id: `auto_${Date.now()}_${i}`,
+        realIds: [m.statement.externalId],
+        bilanxIds: [m.bilanx.id]
+      }))
+    );
+    setRecSelectedRealIds([]);
+    setRecSelectedBilanxIds([]);
   }
 
   async function handleReconcileFiles(e: React.ChangeEvent<HTMLInputElement>) {
@@ -1318,35 +1362,79 @@ export default function App() {
     }
   }
 
-  function handleManualMatch(realId: string, bilanxId: string) {
-    setRecResult((prev) => {
-      if (!prev) return null;
-      const statementRow = prev.missingInBilanx.find((r) => r.externalId === realId);
-      const bilanxTx = prev.extraInBilanx.find((t) => t.id === bilanxId);
-      if (!statementRow || !bilanxTx) return prev;
-      return {
-        matched: [...prev.matched, { statement: statementRow, bilanx: bilanxTx }],
-        missingInBilanx: prev.missingInBilanx.filter((r) => r.externalId !== realId),
-        extraInBilanx: prev.extraInBilanx.filter((t) => t.id !== bilanxId)
-      };
-    });
-    setRecSelectedRealId(null);
-    setRecSelectedBilanxId(null);
-    setRecStatus('Movimientos vinculados manualmente.');
+  function handleLinkSelected() {
+    if (recSelectedRealIds.length === 0 || recSelectedBilanxIds.length === 0) return;
+    const newGroup = {
+      id: `grp_${Date.now()}`,
+      realIds: [...recSelectedRealIds],
+      bilanxIds: [...recSelectedBilanxIds]
+    };
+    setRecGroups((prev) => [...prev, newGroup]);
+    setRecSelectedRealIds([]);
+    setRecSelectedBilanxIds([]);
+    setRecStatus(
+      `Vinculación creada (${newGroup.realIds.length} real ↔ ${newGroup.bilanxIds.length} Bilanx).`
+    );
   }
 
-  function handleUnmatch(bilanxId: string) {
-    setRecResult((prev) => {
-      if (!prev) return null;
-      const pair = prev.matched.find((m) => m.bilanx.id === bilanxId);
-      if (!pair) return prev;
-      return {
-        matched: prev.matched.filter((m) => m.bilanx.id !== bilanxId),
-        missingInBilanx: [pair.statement, ...prev.missingInBilanx],
-        extraInBilanx: [pair.bilanx, ...prev.extraInBilanx]
-      };
-    });
+  function handleUnlinkGroup(groupId: string) {
+    setRecGroups((prev) => prev.filter((g) => g.id !== groupId));
     setRecStatus('Vínculo deshecho.');
+  }
+
+  function handleSaveReconciliation() {
+    if (!recAccountId || recRows.length === 0) {
+      setRecStatus('Cargá un resumen primero para guardar la conciliación.');
+      return;
+    }
+    const acc = accounts.find((a) => a.id === recAccountId);
+    const entry: SavedReconciliation = {
+      id: `rec_${Date.now()}`,
+      name: `${acc?.name || 'Cuenta'} · ${recFrom} a ${recTo}`,
+      accountId: recAccountId,
+      accountName: acc?.name || 'Cuenta',
+      from: recFrom,
+      to: recTo,
+      savedAt: new Date().toISOString(),
+      rows: recRows,
+      groups: recGroups
+    };
+    const next = [entry, ...savedRecs].slice(0, 30);
+    setSavedRecs(next);
+    try {
+      window.localStorage.setItem('bilanx-reconciliations', JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    setRecStatus(`Conciliación guardada: "${entry.name}".`);
+  }
+
+  function handleLoadReconciliation(entry: SavedReconciliation) {
+    setRecAccountId(entry.accountId);
+    setRecFrom(entry.from);
+    setRecTo(entry.to);
+    setRecRows(entry.rows);
+    setRecGroups(entry.groups || []);
+    setRecResult({
+      matched: [],
+      missingInBilanx: entry.rows,
+      extraInBilanx: []
+    });
+    setRecSelectedRealIds([]);
+    setRecSelectedBilanxIds([]);
+    setShowSavedRecs(false);
+    setRecStatus(`Conciliación cargada: "${entry.name}".`);
+  }
+
+  function handleDeleteSavedReconciliation(id: string) {
+    const next = savedRecs.filter((s) => s.id !== id);
+    setSavedRecs(next);
+    try {
+      window.localStorage.setItem('bilanx-reconciliations', JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    setRecStatus('Conciliación eliminada.');
   }
 
   async function handleUpdateCategory(catId: string) {
@@ -4620,63 +4708,171 @@ export default function App() {
           if (t.type === 'transfer') return t.destinationAccountId === recAccountId ? 'income' : 'expense';
           return 'expense';
         };
+        const getRealSigned = (r: (typeof recRows)[number]) => (r.type === 'income' ? r.amount : -r.amount);
+        const getBilanxSigned = (t: Transaction) => (getDir(t) === 'income' ? t.amount : -t.amount);
 
-        const allRealRows = recResult
-          ? [...recResult.missingInBilanx, ...recResult.matched.map((m) => m.statement)]
-          : [];
-        const allBilanxTxs = recResult
-          ? [...recResult.extraInBilanx, ...recResult.matched.map((m) => m.bilanx)]
-          : [];
+        const hasData = recRows.length > 0 || Boolean(recResult);
+        const periodBilanxTxs = transactions.filter((t) => {
+          const involvesAccount =
+            t.accountId === recAccountId || (t.type === 'transfer' && t.destinationAccountId === recAccountId);
+          if (!involvesAccount) return false;
+          const d = t.occurredAt.slice(0, 10);
+          if (recFrom && d < recFrom) return false;
+          if (recTo && d > recTo) return false;
+          return true;
+        });
 
-        const realIncome = allRealRows.filter((r) => r.type === 'income').reduce((s, r) => s + r.amount, 0);
-        const realExpense = allRealRows.filter((r) => r.type === 'expense').reduce((s, r) => s + r.amount, 0);
-        const realNet = realIncome - realExpense;
+        const groupByRealId = new Map<string, (typeof recGroups)[number]>();
+        const groupByBilanxId = new Map<string, (typeof recGroups)[number]>();
+        for (const g of recGroups) {
+          for (const rid of g.realIds) groupByRealId.set(rid, g);
+          for (const bid of g.bilanxIds) groupByBilanxId.set(bid, g);
+        }
 
-        const bilanxIncome = allBilanxTxs.filter((t) => getDir(t) === 'income').reduce((s, t) => s + t.amount, 0);
-        const bilanxExpense = allBilanxTxs.filter((t) => getDir(t) === 'expense').reduce((s, t) => s + t.amount, 0);
-        const bilanxNet = bilanxIncome - bilanxExpense;
-        const netDiff = Number((realNet - bilanxNet).toFixed(2));
+        const unmatchedRealCount = recRows.filter((r) => !groupByRealId.has(r.externalId)).length;
+        const unmatchedBilanxCount = periodBilanxTxs.filter((t) => !groupByBilanxId.has(t.id)).length;
 
-        const matchedByRealId = new Map(recResult?.matched.map((m) => [m.statement.externalId, m.bilanx]) || []);
-        const matchedByBilanxId = new Map(recResult?.matched.map((m) => [m.bilanx.id, m.statement]) || []);
+        const rq = recRealSearch.trim().toLowerCase();
+        const displayedReal = recRows
+          .filter((r) => {
+            if (recOnlyUnmatched && groupByRealId.has(r.externalId)) return false;
+            if (recRealType !== 'all' && r.type !== recRealType) return false;
+            if (rq) {
+              const hay = `${r.description} ${r.amount} ${r.occurredAt.slice(0, 10)}`.toLowerCase();
+              if (!hay.includes(rq)) return false;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            if (recRealSort === 'date_asc') return a.occurredAt.localeCompare(b.occurredAt);
+            if (recRealSort === 'amount_desc') return b.amount - a.amount;
+            if (recRealSort === 'amount_asc') return a.amount - b.amount;
+            return b.occurredAt.localeCompare(a.occurredAt);
+          });
 
-        const displayedReal = (recOnlyUnmatched ? recResult?.missingInBilanx || [] : allRealRows)
-          .slice()
-          .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
-        const displayedBilanx = (recOnlyUnmatched ? recResult?.extraInBilanx || [] : allBilanxTxs)
-          .slice()
-          .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt));
+        const bq = recBilanxSearch.trim().toLowerCase();
+        const displayedBilanx = periodBilanxTxs
+          .filter((t) => {
+            if (recOnlyUnmatched && groupByBilanxId.has(t.id)) return false;
+            if (recBilanxType !== 'all' && t.type !== recBilanxType) return false;
+            if (bq) {
+              const hay = `${t.description} ${t.merchant || ''} ${t.amount} ${t.occurredAt.slice(0, 10)}`.toLowerCase();
+              if (!hay.includes(bq)) return false;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            if (recBilanxSort === 'date_asc') return a.occurredAt.localeCompare(b.occurredAt);
+            if (recBilanxSort === 'amount_desc') return b.amount - a.amount;
+            if (recBilanxSort === 'amount_asc') return a.amount - b.amount;
+            return b.occurredAt.localeCompare(a.occurredAt);
+          });
+
+        const realVisibleNet = displayedReal.reduce((s, r) => s + getRealSigned(r), 0);
+        const bilanxVisibleNet = displayedBilanx.reduce((s, t) => s + getBilanxSigned(t), 0);
+
+        const selRealNet = recRows
+          .filter((r) => recSelectedRealIds.includes(r.externalId))
+          .reduce((s, r) => s + getRealSigned(r), 0);
+        const selBilanxNet = periodBilanxTxs
+          .filter((t) => recSelectedBilanxIds.includes(t.id))
+          .reduce((s, t) => s + getBilanxSigned(t), 0);
+        const selDiff = Number((selRealNet - selBilanxNet).toFixed(2));
 
         return (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-5">
           <div className="w-full max-w-6xl max-h-[94dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+            {/* Header */}
+            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-semibold text-base flex items-center gap-2">
                   <Scale className="h-4 w-4 text-emerald-400" />
                   Modo Conciliación
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Hacé clic en un movimiento real (izquierda) y uno de Bilanx (derecha) para vincularlos manualmente.
+                  Seleccioná 1 o más movimientos de cada lado para vincularlos y ver el neto de la diferencia en vivo.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowReconcileModal(false)}
-                className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSavedRecs((v) => !v)}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition ${
+                    showSavedRecs
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  Guardadas ({savedRecs.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasData}
+                  onClick={handleSaveReconciliation}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 transition"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Guardar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowReconcileModal(false)}
+                  className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
+            {/* Panel de conciliaciones guardadas */}
+            {showSavedRecs && (
+              <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/70 space-y-2 max-h-44 overflow-y-auto">
+                <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                  Conciliaciones guardadas
+                </p>
+                {savedRecs.length === 0 ? (
+                  <p className="text-xs text-slate-500">Todavía no guardaste ninguna conciliación.</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {savedRecs.map((s) => (
+                      <div
+                        key={s.id}
+                        className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleLoadReconciliation(s)}
+                          className="text-left min-w-0 flex-1 hover:text-emerald-300 transition"
+                        >
+                          <p className="font-medium truncate">{s.name}</p>
+                          <p className="text-[10px] text-slate-500">
+                            {s.savedAt.slice(0, 10)} · {s.rows.length} reales · {s.groups.length} vínculos
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedReconciliation(s.id)}
+                          className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
+                          title="Eliminar"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Controles superiores */}
             <div className="p-4 border-b border-slate-800 space-y-3 bg-slate-950/40">
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
                 <select
                   value={recAccountId}
                   onChange={(e) => {
                     setRecAccountId(e.target.value);
-                    setRecSelectedRealId(null);
-                    setRecSelectedBilanxId(null);
+                    setRecSelectedRealIds([]);
+                    setRecSelectedBilanxIds([]);
                     if (recRows.length > 0 && e.target.value) {
                       runReconciliation(e.target.value, recFrom, recTo, recRows);
                     }
@@ -4730,7 +4926,7 @@ export default function App() {
                       disabled={recBusy}
                     />
                   </label>
-                  {recResult && (
+                  {hasData && (
                     <button
                       type="button"
                       onClick={() => setRecOnlyUnmatched((v) => !v)}
@@ -4746,82 +4942,112 @@ export default function App() {
                 </div>
                 {recStatus && <span className="text-xs text-slate-300">{recStatus}</span>}
               </div>
+
+              {/* Barra flotante de vinculación muchos-a-muchos */}
+              {(recSelectedRealIds.length > 0 || recSelectedBilanxIds.length > 0) && (
+                <div className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/35 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span>
+                      Real ({recSelectedRealIds.length}):{' '}
+                      <strong className="text-emerald-300 tabular-nums">{formatMoney(selRealNet, recCurrency)}</strong>
+                    </span>
+                    <span>
+                      Bilanx ({recSelectedBilanxIds.length}):{' '}
+                      <strong className="text-sky-300 tabular-nums">{formatMoney(selBilanxNet, recCurrency)}</strong>
+                    </span>
+                    <span className={`font-bold tabular-nums px-2 py-0.5 rounded-full ${Math.abs(selDiff) < 0.05 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'}`}>
+                      Neto dif: {selDiff > 0 ? '+' : ''}{formatMoney(selDiff, recCurrency)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecSelectedRealIds([]);
+                        setRecSelectedBilanxIds([]);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                    >
+                      Limpiar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={recSelectedRealIds.length === 0 || recSelectedBilanxIds.length === 0}
+                      onClick={handleLinkSelected}
+                      className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold disabled:opacity-40"
+                    >
+                      Vincular ({recSelectedRealIds.length} ↔ {recSelectedBilanxIds.length})
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
-            {!recResult ? (
+            {!hasData ? (
               <div className="flex-1 flex items-center justify-center p-10 text-sm text-slate-400 text-center">
                 Elegí la cuenta, el rango de fechas y adjuntá el archivo o una o más capturas del resumen para iniciar la conciliación lado a lado.
               </div>
             ) : (
-              <div className="flex-1 overflow-y-auto p-4 space-y-4">
-                {/* Resumen comparativo de totales por tipo */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-                    <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Ingresos (Real vs Bilanx)</p>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Real:</span>
-                      <span className="font-semibold text-emerald-300 tabular-nums">{formatMoney(realIncome, recCurrency)}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Bilanx:</span>
-                      <span className="font-semibold text-slate-100 tabular-nums">{formatMoney(bilanxIncome, recCurrency)}</span>
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-                    <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Gastos (Real vs Bilanx)</p>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Real:</span>
-                      <span className="font-semibold text-rose-300 tabular-nums">{formatMoney(realExpense, recCurrency)}</span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-400">Bilanx:</span>
-                      <span className="font-semibold text-slate-100 tabular-nums">{formatMoney(bilanxExpense, recCurrency)}</span>
-                    </div>
-                  </div>
-                  <div className={`p-3 rounded-xl border space-y-1 ${Math.abs(netDiff) < 0.05 ? 'bg-emerald-500/10 border-emerald-500/35' : 'bg-amber-500/10 border-amber-500/35'}`}>
-                    <p className="text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Diferencia Neta ({recResult.matched.length} OK)</p>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-300">Neto Real / Bilanx:</span>
-                      <span className="tabular-nums text-slate-200">{formatMoney(realNet, recCurrency)} / {formatMoney(bilanxNet, recCurrency)}</span>
-                    </div>
-                    <p className={`text-sm font-bold tabular-nums ${Math.abs(netDiff) < 0.05 ? 'text-emerald-300' : 'text-amber-300'}`}>
-                      {Math.abs(netDiff) < 0.05 ? 'Conciliado ✓' : `Dif: ${netDiff > 0 ? '+' : ''}${formatMoney(netDiff, recCurrency)}`}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Dos columnas lado a lado */}
+              <div className="flex-1 overflow-y-auto p-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
                   {/* Columna Izquierda: REAL */}
                   <div className="rounded-2xl bg-slate-950/60 border border-slate-800 overflow-hidden">
-                    <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/70 flex items-center justify-between">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                        Movimientos reales ({displayedReal.length})
-                      </h4>
-                      <span className="text-[11px] text-amber-300">
-                        {recResult.missingInBilanx.length} sin vincular
-                      </span>
+                    <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/70 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                          Movimientos reales ({displayedReal.length})
+                        </h4>
+                        <span className="text-xs font-bold tabular-nums text-emerald-300">
+                          Subtotal neto: {formatMoney(realVisibleNet, recCurrency)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1.5">
+                        <input
+                          value={recRealSearch}
+                          onChange={(e) => setRecRealSearch(e.target.value)}
+                          placeholder="Buscar..."
+                          className="col-span-5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                        />
+                        <select
+                          value={recRealType}
+                          onChange={(e) => setRecRealType(e.target.value as 'all' | 'income' | 'expense')}
+                          className="col-span-3 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                        >
+                          <option value="all">Todos</option>
+                          <option value="income">Ingresos</option>
+                          <option value="expense">Gastos</option>
+                        </select>
+                        <select
+                          value={recRealSort}
+                          onChange={(e) => setRecRealSort(e.target.value as 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc')}
+                          className="col-span-4 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                        >
+                          <option value="date_desc">Fecha ↓</option>
+                          <option value="date_asc">Fecha ↑</option>
+                          <option value="amount_desc">Monto ↓</option>
+                          <option value="amount_asc">Monto ↑</option>
+                        </select>
+                      </div>
+                      <p className="text-[10px] text-amber-300">{unmatchedRealCount} sin vincular</p>
                     </div>
-                    <div className="p-2.5 space-y-2 max-h-[52dvh] overflow-y-auto">
+                    <div className="p-2.5 space-y-2 max-h-[50dvh] overflow-y-auto">
                       {displayedReal.length === 0 ? (
                         <p className="text-xs text-slate-500 py-6 text-center">Sin movimientos para mostrar.</p>
                       ) : (
                         displayedReal.map((r) => {
-                          const linkedTx = matchedByRealId.get(r.externalId);
-                          const isSelected = recSelectedRealId === r.externalId;
+                          const grp = groupByRealId.get(r.externalId);
+                          const isSelected = recSelectedRealIds.includes(r.externalId);
                           return (
                             <div
                               key={r.externalId}
                               onClick={() => {
-                                if (linkedTx) return;
-                                if (recSelectedBilanxId) {
-                                  handleManualMatch(r.externalId, recSelectedBilanxId);
-                                } else {
-                                  setRecSelectedRealId(isSelected ? null : r.externalId);
-                                }
+                                if (grp) return;
+                                setRecSelectedRealIds((prev) =>
+                                  prev.includes(r.externalId) ? prev.filter((id) => id !== r.externalId) : [...prev, r.externalId]
+                                );
                               }}
                               className={`p-2.5 rounded-xl border text-xs transition ${
-                                linkedTx
+                                grp
                                   ? 'bg-emerald-500/8 border-emerald-500/30'
                                   : isSelected
                                     ? 'bg-sky-500/15 border-sky-400 cursor-pointer'
@@ -4840,16 +5066,16 @@ export default function App() {
                                 </span>
                               </div>
                               <div className="mt-2 flex items-center justify-between gap-2">
-                                {linkedTx ? (
+                                {grp ? (
                                   <>
                                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 truncate">
-                                      ✓ Vinculado: {linkedTx.description}
+                                      ✓ Vinculado ({grp.realIds.length} ↔ {grp.bilanxIds.length})
                                     </span>
                                     <button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleUnmatch(linkedTx.id);
+                                        handleUnlinkGroup(grp.id);
                                       }}
                                       className="text-[10px] text-rose-300 hover:underline shrink-0"
                                     >
@@ -4859,7 +5085,7 @@ export default function App() {
                                 ) : (
                                   <>
                                     <span className="text-[10px] text-amber-300">
-                                      {isSelected ? 'Seleccionado · elegí uno a la derecha' : 'Clic para vincular'}
+                                      {isSelected ? '✓ Seleccionado' : 'Clic para seleccionar'}
                                     </span>
                                     <button
                                       type="button"
@@ -4884,35 +5110,65 @@ export default function App() {
 
                   {/* Columna Derecha: BILANX */}
                   <div className="rounded-2xl bg-slate-950/60 border border-slate-800 overflow-hidden">
-                    <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/70 flex items-center justify-between">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-300">
-                        Registrado en Bilanx ({displayedBilanx.length})
-                      </h4>
-                      <span className="text-[11px] text-rose-300">
-                        {recResult.extraInBilanx.length} sin vincular
-                      </span>
+                    <div className="px-4 py-2.5 border-b border-slate-800 bg-slate-900/70 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                          Registrado en Bilanx ({displayedBilanx.length})
+                        </h4>
+                        <span className="text-xs font-bold tabular-nums text-sky-300">
+                          Subtotal neto: {formatMoney(bilanxVisibleNet, recCurrency)}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-12 gap-1.5">
+                        <input
+                          value={recBilanxSearch}
+                          onChange={(e) => setRecBilanxSearch(e.target.value)}
+                          placeholder="Buscar..."
+                          className="col-span-5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                        />
+                        <select
+                          value={recBilanxType}
+                          onChange={(e) => setRecBilanxType(e.target.value as 'all' | 'income' | 'expense' | 'transfer' | 'refund')}
+                          className="col-span-3 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                        >
+                          <option value="all">Todos</option>
+                          <option value="income">Ingresos</option>
+                          <option value="expense">Gastos</option>
+                          <option value="refund">Reintegros</option>
+                          <option value="transfer">Transf.</option>
+                        </select>
+                        <select
+                          value={recBilanxSort}
+                          onChange={(e) => setRecBilanxSort(e.target.value as 'date_desc' | 'date_asc' | 'amount_desc' | 'amount_asc')}
+                          className="col-span-4 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px]"
+                        >
+                          <option value="date_desc">Fecha ↓</option>
+                          <option value="date_asc">Fecha ↑</option>
+                          <option value="amount_desc">Monto ↓</option>
+                          <option value="amount_asc">Monto ↑</option>
+                        </select>
+                      </div>
+                      <p className="text-[10px] text-rose-300">{unmatchedBilanxCount} sin vincular</p>
                     </div>
-                    <div className="p-2.5 space-y-2 max-h-[52dvh] overflow-y-auto">
+                    <div className="p-2.5 space-y-2 max-h-[50dvh] overflow-y-auto">
                       {displayedBilanx.length === 0 ? (
                         <p className="text-xs text-slate-500 py-6 text-center">Sin movimientos para mostrar.</p>
                       ) : (
                         displayedBilanx.map((t) => {
-                          const linkedReal = matchedByBilanxId.get(t.id);
-                          const isSelected = recSelectedBilanxId === t.id;
+                          const grp = groupByBilanxId.get(t.id);
+                          const isSelected = recSelectedBilanxIds.includes(t.id);
                           const dir = getDir(t);
                           return (
                             <div
                               key={t.id}
                               onClick={() => {
-                                if (linkedReal) return;
-                                if (recSelectedRealId) {
-                                  handleManualMatch(recSelectedRealId, t.id);
-                                } else {
-                                  setRecSelectedBilanxId(isSelected ? null : t.id);
-                                }
+                                if (grp) return;
+                                setRecSelectedBilanxIds((prev) =>
+                                  prev.includes(t.id) ? prev.filter((id) => id !== t.id) : [...prev, t.id]
+                                );
                               }}
                               className={`p-2.5 rounded-xl border text-xs transition ${
-                                linkedReal
+                                grp
                                   ? 'bg-emerald-500/8 border-emerald-500/30'
                                   : isSelected
                                     ? 'bg-sky-500/15 border-sky-400 cursor-pointer'
@@ -4931,16 +5187,16 @@ export default function App() {
                                 </span>
                               </div>
                               <div className="mt-2 flex items-center justify-between gap-2">
-                                {linkedReal ? (
+                                {grp ? (
                                   <>
                                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 truncate">
-                                      ✓ Vinculado: {linkedReal.description}
+                                      ✓ Vinculado ({grp.realIds.length} ↔ {grp.bilanxIds.length})
                                     </span>
                                     <button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleUnmatch(t.id);
+                                        handleUnlinkGroup(grp.id);
                                       }}
                                       className="text-[10px] text-rose-300 hover:underline shrink-0"
                                     >
@@ -4950,7 +5206,7 @@ export default function App() {
                                 ) : (
                                   <>
                                     <span className="text-[10px] text-rose-300">
-                                      {isSelected ? 'Seleccionado · elegí uno a la izquierda' : 'Clic para vincular'}
+                                      {isSelected ? '✓ Seleccionado' : 'Clic para seleccionar'}
                                     </span>
                                     <button
                                       type="button"
