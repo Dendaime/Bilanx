@@ -72,9 +72,11 @@ export default async function handler(req, res) {
   "occurredAt": "ISO-8601 string",
   "yearExplicit": boolean,
   "institution": "entidad origen",
-  "merchant": "comercio o destinatario",
-  "counterpartyCbuCvu": "solo digitos o vacio",
-  "counterpartyAlias": "alias o vacio",
+  "originName": "nombre completo de quien envia/paga o vacio",
+  "originCbuCvu": "cuenta o cbu/cvu de origen solo digitos o vacio",
+  "merchant": "comercio o destinatario (nombre completo)",
+  "counterpartyCbuCvu": "cbu/cvu destino solo digitos o vacio",
+  "counterpartyAlias": "alias destino o vacio",
   "operationNumber": "numero de operacion o vacio",
   "suggestedType": "expense" | "income" | "transfer",
   "description": "descripcion breve"
@@ -115,6 +117,9 @@ REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}).
     const accounts = accountsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
     const cbu = String(extracted.counterpartyCbuCvu || '').replace(/\D/g, '');
+    const originCbu = String(extracted.originCbuCvu || '').replace(/\D/g, '');
+    const originName = normalizeStr(extracted.originName);
+    const destName = normalizeStr(extracted.merchant);
     const alias = normalizeStr(extracted.counterpartyAlias);
     const inst = normalizeStr(extracted.institution);
 
@@ -122,6 +127,25 @@ REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}).
       (a) =>
         (cbu && String(a.cbuCvu || '').replace(/\D/g, '') === cbu) ||
         (alias && normalizeStr(a.alias) === alias)
+    );
+
+    const matchedOriginByCbu = originCbu
+      ? accounts.find(
+          (a) => a.id !== matchedDest?.id && String(a.cbuCvu || '').replace(/\D/g, '') === originCbu
+        )
+      : null;
+
+    const originMatchesDestHolder = Boolean(
+      originName &&
+        destName &&
+        (originName.includes(destName) ||
+          destName.includes(originName) ||
+          originName.split(/\s+/).filter((w) => w.length > 3).some((w) => destName.includes(w)))
+    );
+
+    // Si la cuenta destino es propia, verificar si quien envía es un tercero distinto
+    const isIncomingFromThirdParty = Boolean(
+      matchedDest && !matchedOriginByCbu && originName && destName && !originMatchesDestHolder
     );
 
     const matchedOriginByInst = inst
@@ -136,29 +160,38 @@ REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}).
         })
       : null;
 
-    const originAccount =
-      matchedOriginByInst ||
-      accounts.find((a) => a.id === defaultAccountId && a.id !== matchedDest?.id) ||
-      accounts.find((a) => a.id !== matchedDest?.id) ||
-      accounts[0];
+    const originAccount = isIncomingFromThirdParty
+      ? matchedDest
+      : matchedOriginByCbu ||
+        matchedOriginByInst ||
+        accounts.find((a) => a.id === defaultAccountId && a.id !== matchedDest?.id) ||
+        accounts.find((a) => a.id !== matchedDest?.id) ||
+        accounts[0];
 
     if (!originAccount) {
       return res.status(400).json({ error: 'Creá al menos una cuenta antes de ingestar comprobantes.' });
     }
 
-    const isOwnTransfer = Boolean(matchedDest && matchedDest.id !== originAccount.id);
-    const txType = isOwnTransfer
-      ? 'transfer'
-      : extracted.suggestedType === 'income'
-        ? 'income'
-        : 'expense';
+    const isOwnTransfer = Boolean(
+      !isIncomingFromThirdParty &&
+        matchedDest &&
+        matchedDest.id !== originAccount.id &&
+        (matchedOriginByCbu || originMatchesDestHolder || !originName)
+    );
+    const txType = isIncomingFromThirdParty
+      ? 'income'
+      : isOwnTransfer
+        ? 'transfer'
+        : extracted.suggestedType === 'income'
+          ? 'income'
+          : 'expense';
 
     const categoryId =
       txType === 'transfer'
         ? ''
         : await matchCategoryByRules(
             uid,
-            `${extracted.merchant || ''} ${extracted.description || ''}`,
+            `${extracted.originName || ''} ${extracted.merchant || ''} ${extracted.description || ''}`,
             txType
           );
 
@@ -195,13 +228,15 @@ REGLA IMPORTANTE DE FECHA: La fecha actual es ${todayIso} (año ${currentYear}).
       isOwnTransfer ||
       extracted.suggestedType === 'transfer' ||
       rawDesc.toLowerCase().includes('transferencia');
-    const enrichedDescription = isOwnTransfer
-      ? `Transferencia propia: ${originAccount.name} → ${matchedDest.name}`
-      : isTransferLike && txType === 'expense'
-        ? rawDesc.toLowerCase().includes('tercero')
-          ? rawDesc
-          : `Transferencia a terceros: ${extracted.merchant || rawDesc}`
-        : rawDesc;
+    const enrichedDescription = isIncomingFromThirdParty
+      ? `Transferencia recibida de ${extracted.originName || 'tercero'}`
+      : isOwnTransfer
+        ? `Transferencia propia: ${originAccount.name} → ${matchedDest.name}`
+        : isTransferLike && txType === 'expense'
+          ? rawDesc.toLowerCase().includes('tercero')
+            ? rawDesc
+            : `Transferencia a terceros: ${extracted.merchant || rawDesc}`
+          : rawDesc;
 
     const txData = {
       ownerId: uid,
