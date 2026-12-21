@@ -37,6 +37,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Scale,
   Search,
   SlidersHorizontal,
   Smartphone,
@@ -168,6 +169,33 @@ export default function App() {
   const [editTxMerchant, setEditTxMerchant] = useState('');
   const [editTxNotes, setEditTxNotes] = useState('');
   const [editTxStatus, setEditTxStatus] = useState<Transaction['status']>('confirmed');
+
+  // Modo Conciliación
+  const [showReconcileModal, setShowReconcileModal] = useState(false);
+  const [recAccountId, setRecAccountId] = useState('');
+  const [recFrom, setRecFrom] = useState(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [recTo, setRecTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [recBusy, setRecBusy] = useState(false);
+  const [recStatus, setRecStatus] = useState('');
+  const [recRows, setRecRows] = useState<
+    Array<{
+      occurredAt: string;
+      description: string;
+      amount: number;
+      type: 'income' | 'expense';
+      currency: CurrencyCode;
+      externalId: string;
+    }>
+  >([]);
+  const [recResult, setRecResult] = useState<{
+    matched: Array<{ statement: (typeof recRows)[number]; bilanx: Transaction }>;
+    missingInBilanx: Array<(typeof recRows)[number]>;
+    extraInBilanx: Transaction[];
+  } | null>(null);
   const [newRulePattern, setNewRulePattern] = useState('');
   const [newRuleMatchType, setNewRuleMatchType] = useState<'contains' | 'exact'>('contains');
   const [newRuleTxType, setNewRuleTxType] = useState<'expense' | 'income'>('expense');
@@ -1110,6 +1138,180 @@ export default function App() {
       handleFirestoreError(err, OperationType.UPDATE, `transactions/${editingTx.id}`);
     } finally {
       setBusy(false);
+    }
+  }
+
+  function runReconciliation(
+    accountId: string,
+    from: string,
+    to: string,
+    rows: Array<{
+      occurredAt: string;
+      description: string;
+      amount: number;
+      type: 'income' | 'expense';
+      currency: CurrencyCode;
+      externalId: string;
+    }>
+  ) {
+    const periodTxs = transactions.filter((t) => {
+      const involvesAccount =
+        t.accountId === accountId || (t.type === 'transfer' && t.destinationAccountId === accountId);
+      if (!involvesAccount) return false;
+      const d = t.occurredAt.slice(0, 10);
+      if (from && d < from) return false;
+      if (to && d > to) return false;
+      return true;
+    });
+
+    const getDirection = (t: Transaction): 'income' | 'expense' => {
+      if (t.type === 'income' || t.type === 'refund') return 'income';
+      if (t.type === 'transfer') {
+        return t.destinationAccountId === accountId ? 'income' : 'expense';
+      }
+      return 'expense';
+    };
+
+    const usedBilanxIds = new Set<string>();
+    const matched: Array<{ statement: (typeof rows)[number]; bilanx: Transaction }> = [];
+    const missingInBilanx: Array<(typeof rows)[number]> = [];
+
+    for (const row of rows) {
+      const rowTime = new Date(row.occurredAt).getTime();
+      const candidate = periodTxs.find((t) => {
+        if (usedBilanxIds.has(t.id)) return false;
+        if (t.currency !== row.currency) return false;
+        if (getDirection(t) !== row.type) return false;
+        if (Math.abs(t.amount - row.amount) > 0.05) return false;
+        const txTime = new Date(t.occurredAt).getTime();
+        if (Number.isNaN(rowTime) || Number.isNaN(txTime)) return true;
+        return Math.abs(rowTime - txTime) <= 3 * 86400000;
+      });
+      if (candidate) {
+        usedBilanxIds.add(candidate.id);
+        matched.push({ statement: row, bilanx: candidate });
+      } else {
+        missingInBilanx.push(row);
+      }
+    }
+
+    const extraInBilanx = periodTxs.filter((t) => !usedBilanxIds.has(t.id));
+    setRecResult({ matched, missingInBilanx, extraInBilanx });
+  }
+
+  async function handleReconcileFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    if (!recAccountId) {
+      setRecStatus('Primero seleccioná una cuenta.');
+      return;
+    }
+    const u = await ensureSignedIn();
+    if (!u) return;
+
+    const acc = accounts.find((a) => a.id === recAccountId);
+    const defaultCurrency: CurrencyCode = acc?.currency || 'ARS';
+    setRecBusy(true);
+    setRecStatus(`Procesando ${files.length} archivo(s)...`);
+
+    try {
+      const extracted: Array<{
+        occurredAt: string;
+        description: string;
+        amount: number;
+        type: 'income' | 'expense';
+        currency: CurrencyCode;
+        externalId: string;
+      }> = [];
+
+      const idToken = await u.getIdToken();
+      for (const file of files) {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
+          const parsed = await parseStatementFile(file, defaultCurrency);
+          extracted.push(...parsed);
+        } else {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const s = String(reader.result || '');
+              resolve(s.includes(',') ? s.split(',')[1] : s);
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+          const res = await fetch('/api/parse-statement', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`
+            },
+            body: JSON.stringify({
+              imageBase64: base64,
+              mimeType: file.type || 'image/jpeg'
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || `Error procesando ${file.name}`);
+          if (Array.isArray(data.rows)) {
+            extracted.push(...data.rows);
+          }
+        }
+      }
+
+      const filteredByRange = extracted.filter((r) => {
+        const d = r.occurredAt.slice(0, 10);
+        if (recFrom && d < recFrom) return false;
+        if (recTo && d > recTo) return false;
+        return true;
+      });
+      const finalRows = filteredByRange.length > 0 ? filteredByRange : extracted;
+      setRecRows(finalRows);
+      runReconciliation(recAccountId, recFrom, recTo, finalRows);
+      setRecStatus(
+        filteredByRange.length > 0
+          ? `Se analizaron ${filteredByRange.length} movimiento(s) en el rango seleccionado.`
+          : `Se analizaron ${extracted.length} movimiento(s) del resumen.`
+      );
+    } catch (err) {
+      setRecStatus(err instanceof Error ? err.message : 'Error al procesar el resumen.');
+    } finally {
+      setRecBusy(false);
+    }
+  }
+
+  async function handleAddMissingRecRow(row: (typeof recRows)[number]) {
+    const u = await ensureSignedIn();
+    if (!u || !recAccountId) return;
+    setRecBusy(true);
+    try {
+      await addDoc(collection(db, 'transactions'), {
+        ownerId: u.uid,
+        type: row.type,
+        status: 'pending',
+        accountId: recAccountId,
+        amount: row.amount,
+        currency: row.currency,
+        occurredAt: row.occurredAt,
+        description: row.description,
+        source: 'import_file',
+        externalId: row.externalId,
+        createdAt: new Date().toISOString()
+      });
+      setRecResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              missingInBilanx: prev.missingInBilanx.filter((r) => r.externalId !== row.externalId)
+            }
+          : null
+      );
+      setRecStatus(`"${row.description}" agregado a tu Bandeja.`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'transactions');
+    } finally {
+      setRecBusy(false);
     }
   }
 
@@ -2602,6 +2804,19 @@ export default function App() {
                       </option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!recAccountId && accounts[0]) setRecAccountId(filterAccountId || accounts[0].id);
+                      if (filterFrom) setRecFrom(filterFrom);
+                      if (filterTo) setRecTo(filterTo);
+                      setShowReconcileModal(true);
+                    }}
+                    className="col-span-2 md:ml-auto px-3 py-2 md:py-1.5 rounded-xl md:rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition shrink-0"
+                  >
+                    <Scale className="h-3.5 w-3.5" />
+                    Conciliación
+                  </button>
                 </div>
               </div>
 
@@ -4359,6 +4574,216 @@ export default function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Modal Modo Conciliación */}
+      {showReconcileModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
+          <div className="w-full max-w-4xl max-h-[92dvh] rounded-2xl bg-slate-900 border border-slate-800 flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-base flex items-center gap-2">
+                  <Scale className="h-4 w-4 text-emerald-400" />
+                  Modo Conciliación
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Compará tu extracto (Excel/CSV o capturas/PDF) contra los movimientos cargados en Bilanx para detectar diferencias.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReconcileModal(false)}
+                className="h-8 w-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center shrink-0"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 border-b border-slate-800 space-y-3 bg-slate-950/40">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <select
+                  value={recAccountId}
+                  onChange={(e) => {
+                    setRecAccountId(e.target.value);
+                    if (recRows.length > 0 && e.target.value) {
+                      runReconciliation(e.target.value, recFrom, recTo, recRows);
+                    }
+                  }}
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
+                >
+                  <option value="">Seleccioná la cuenta a conciliar...</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.currency})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="date"
+                  value={recFrom}
+                  onChange={(e) => {
+                    setRecFrom(e.target.value);
+                    if (recRows.length > 0 && recAccountId) {
+                      runReconciliation(recAccountId, e.target.value, recTo, recRows);
+                    }
+                  }}
+                  title="Desde"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                />
+                <input
+                  type="date"
+                  value={recTo}
+                  onChange={(e) => {
+                    setRecTo(e.target.value);
+                    if (recRows.length > 0 && recAccountId) {
+                      runReconciliation(recAccountId, recFrom, e.target.value, recRows);
+                    }
+                  }}
+                  title="Hasta"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">
+                  <FileSpreadsheet className="h-4 w-4" />
+                  {recBusy ? 'Analizando...' : 'Adjuntar Excel / CSV o Capturas / PDF'}
+                  <input
+                    type="file"
+                    multiple
+                    accept=".xlsx,.xls,.csv,image/*,application/pdf"
+                    onChange={handleReconcileFiles}
+                    className="hidden"
+                    disabled={recBusy}
+                  />
+                </label>
+                {recStatus && <span className="text-xs text-slate-300">{recStatus}</span>}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+              {!recResult ? (
+                <div className="text-center py-10 text-sm text-slate-400">
+                  Elegí la cuenta, el rango de fechas y adjuntá el archivo o una o más capturas del resumen para iniciar la conciliación.
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+                      <p className="text-[11px] text-emerald-300 font-semibold">Conciliados</p>
+                      <p className="text-xl font-bold text-emerald-300 mt-0.5">{recResult.matched.length}</p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30">
+                      <p className="text-[11px] text-amber-300 font-semibold">En resumen, faltan en Bilanx</p>
+                      <p className="text-xl font-bold text-amber-300 mt-0.5">{recResult.missingInBilanx.length}</p>
+                    </div>
+                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30">
+                      <p className="text-[11px] text-rose-300 font-semibold">En Bilanx, no en resumen</p>
+                      <p className="text-xl font-bold text-rose-300 mt-0.5">{recResult.extraInBilanx.length}</p>
+                    </div>
+                  </div>
+
+                  {/* Faltantes en Bilanx */}
+                  {recResult.missingInBilanx.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-amber-300">
+                        En el resumen, pero NO encontrados en Bilanx ({recResult.missingInBilanx.length})
+                      </h4>
+                      <div className="space-y-2">
+                        {recResult.missingInBilanx.map((r) => (
+                          <div
+                            key={r.externalId}
+                            className="p-3 rounded-xl bg-slate-950/70 border border-amber-500/30 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-slate-100 truncate">{r.description}</p>
+                              <p className="text-[11px] text-slate-400">
+                                {r.occurredAt.slice(0, 10)} · {r.type === 'income' ? 'Ingreso' : 'Gasto'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className={`text-xs font-semibold tabular-nums ${r.type === 'income' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                                {r.type === 'income' ? '+' : '-'}{formatMoney(r.amount, r.currency)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={recBusy}
+                                onClick={() => handleAddMissingRecRow(r)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-[11px] disabled:opacity-50"
+                              >
+                                + Bandeja
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Sobrantes en Bilanx */}
+                  {recResult.extraInBilanx.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-rose-300">
+                        En Bilanx, pero NO encontrados en el resumen ({recResult.extraInBilanx.length})
+                      </h4>
+                      <div className="space-y-2">
+                        {recResult.extraInBilanx.map((t) => (
+                          <div
+                            key={t.id}
+                            className="p-3 rounded-xl bg-slate-950/70 border border-rose-500/30 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-medium text-slate-100 truncate">{t.description}</p>
+                              <p className="text-[11px] text-slate-400">
+                                {t.occurredAt.slice(0, 10)} · {formatTxType(t.type)} · {formatTxStatus(t.status)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs font-semibold tabular-nums text-slate-100">
+                                {formatMoney(t.amount, t.currency)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openEditTxModal(t)}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                                title="Editar movimiento"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Conciliados */}
+                  {recResult.matched.length > 0 && (
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
+                        Conciliados correctamente ({recResult.matched.length})
+                      </h4>
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                        {recResult.matched.map(({ statement, bilanx }) => (
+                          <div
+                            key={bilanx.id}
+                            className="px-3 py-2 rounded-xl bg-slate-950/50 border border-slate-800 flex items-center justify-between gap-3 text-xs"
+                          >
+                            <span className="text-slate-300 truncate">
+                              {statement.occurredAt.slice(0, 10)} · {bilanx.description}
+                            </span>
+                            <span className="font-semibold text-emerald-300 tabular-nums shrink-0">
+                              {formatMoney(bilanx.amount, bilanx.currency)} ✓
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>
