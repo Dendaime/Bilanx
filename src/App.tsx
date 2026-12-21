@@ -1363,7 +1363,7 @@ export default function App() {
   }
 
   function handleLinkSelected() {
-    if (recSelectedRealIds.length === 0 || recSelectedBilanxIds.length === 0) return;
+    if (recSelectedRealIds.length + recSelectedBilanxIds.length < 2) return;
     const newGroup = {
       id: `grp_${Date.now()}`,
       realIds: [...recSelectedRealIds],
@@ -4972,7 +4972,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      disabled={recSelectedRealIds.length === 0 || recSelectedBilanxIds.length === 0}
+                      disabled={recSelectedRealIds.length + recSelectedBilanxIds.length < 2}
                       onClick={handleLinkSelected}
                       className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold disabled:opacity-40"
                     >
