@@ -2154,7 +2154,7 @@ export default function App() {
                   </p>
                 </div>
                 <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
-                  <p className="text-xs text-slate-400">Gastos ({currentMonth}) ARS</p>
+                  <p className="text-xs text-slate-400">Egresos ({currentMonth}) ARS</p>
                   <p className="text-2xl font-bold text-rose-400 mt-1">
                     {formatMoney(monthlyMetrics.ARS.expense, 'ARS')}
                   </p>
@@ -2377,6 +2377,157 @@ export default function App() {
                   )}
                 </section>
               </div>
+
+              {/* Composición de Ingresos y Egresos (mes actual ARS) */}
+              {(() => {
+                const palette = [
+                  '#9fb84d', '#38bdf8', '#f59e0b', '#fb7185', '#a78bfa',
+                  '#34d399', '#f97316', '#60a5fa', '#e879f9', '#94a3b8'
+                ];
+                const buildBreakdown = (kind: 'income' | 'expense') => {
+                  const totals = new Map<string, { name: string; color: string; amount: number }>();
+                  for (const tx of confirmedTxs) {
+                    if (tx.type === 'transfer') continue;
+                    if (tx.currency !== 'ARS') continue;
+                    const ym = tx.statementMonth || tx.occurredAt.slice(0, 7);
+                    if (ym !== currentMonth) continue;
+                    if (kind === 'income' && tx.type !== 'income') continue;
+                    if (kind === 'expense' && tx.type !== 'expense' && tx.type !== 'refund') continue;
+
+                    const cat = tx.categoryId ? categories.find((c) => c.id === tx.categoryId) : null;
+                    const key = cat?.id || '__none__';
+                    const cur = totals.get(key) || {
+                      name: cat?.name || 'Sin categoría',
+                      color: cat?.color || '',
+                      amount: 0
+                    };
+                    if (kind === 'expense' && tx.type === 'refund') {
+                      cur.amount -= tx.amount;
+                    } else {
+                      cur.amount += tx.amount;
+                    }
+                    totals.set(key, cur);
+                  }
+                  const list = Array.from(totals.values())
+                    .filter((item) => item.amount > 0.01)
+                    .sort((a, b) => b.amount - a.amount)
+                    .map((item, idx) => ({
+                      ...item,
+                      color: item.color || palette[idx % palette.length]
+                    }));
+                  const total = list.reduce((s, i) => s + i.amount, 0);
+                  return { list, total };
+                };
+
+                const incomeData = buildBreakdown('income');
+                const expenseData = buildBreakdown('expense');
+
+                const renderCompositionCard = (
+                  title: string,
+                  data: { list: Array<{ name: string; color: string; amount: number }>; total: number },
+                  accentClass: string
+                ) => {
+                  const r = 42;
+                  const c = 2 * Math.PI * r;
+                  let offset = 0;
+                  return (
+                    <section className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="font-semibold text-sm sm:text-base">{title}</h3>
+                        <span className={`text-xs font-bold tabular-nums ${accentClass}`}>
+                          {formatMoney(data.total, 'ARS')}
+                        </span>
+                      </div>
+                      {data.list.length === 0 ? (
+                        <p className="text-xs text-slate-400 py-6 text-center">
+                          Sin movimientos confirmados en este mes.
+                        </p>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row items-center gap-5">
+                          <div className="relative h-32 w-32 shrink-0">
+                            <svg viewBox="0 0 110 110" className="h-full w-full -rotate-90">
+                              <circle
+                                cx="55"
+                                cy="55"
+                                r={r}
+                                fill="none"
+                                stroke="rgba(148,163,184,0.15)"
+                                strokeWidth="14"
+                              />
+                              {data.list.map((item) => {
+                                const pct = data.total > 0 ? item.amount / data.total : 0;
+                                const dash = pct * c;
+                                const el = (
+                                  <circle
+                                    key={item.name}
+                                    cx="55"
+                                    cy="55"
+                                    r={r}
+                                    fill="none"
+                                    stroke={item.color}
+                                    strokeWidth="14"
+                                    strokeDasharray={`${dash} ${c - dash}`}
+                                    strokeDashoffset={-offset}
+                                  />
+                                );
+                                offset += dash;
+                                return el;
+                              })}
+                            </svg>
+                            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                              <span className="text-[10px] text-slate-400">{data.list.length}</span>
+                              <span className="text-[9px] text-slate-500 uppercase">categ.</span>
+                            </div>
+                          </div>
+
+                          <div className="flex-1 w-full overflow-x-auto">
+                            <table className="w-full text-xs">
+                              <thead className="text-[10px] uppercase text-slate-500 border-b border-slate-800">
+                                <tr>
+                                  <th className="py-1.5 text-left">Categoría</th>
+                                  <th className="py-1.5 text-right">Monto</th>
+                                  <th className="py-1.5 text-right">%</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/60">
+                                {data.list.map((item) => {
+                                  const pct = data.total > 0 ? (item.amount / data.total) * 100 : 0;
+                                  return (
+                                    <tr key={item.name}>
+                                      <td className="py-2 pr-2">
+                                        <span className="inline-flex items-center gap-2 text-slate-200 truncate max-w-[160px]">
+                                          <span
+                                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                                            style={{ backgroundColor: item.color }}
+                                          />
+                                          {item.name}
+                                        </span>
+                                      </td>
+                                      <td className="py-2 text-right font-medium tabular-nums whitespace-nowrap">
+                                        {formatMoney(item.amount, 'ARS')}
+                                      </td>
+                                      <td className="py-2 text-right text-slate-400 tabular-nums whitespace-nowrap">
+                                        {pct.toFixed(1)}%
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  );
+                };
+
+                return (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    {renderCompositionCard(`Composición de Ingresos (${currentMonth})`, incomeData, 'text-emerald-400')}
+                    {renderCompositionCard(`Composición de Egresos (${currentMonth})`, expenseData, 'text-rose-400')}
+                  </div>
+                );
+              })()}
             </div>
             );
           })()}
@@ -2419,7 +2570,7 @@ export default function App() {
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs sm:text-sm"
                   >
                     <option value="all">Todos los tipos</option>
-                    <option value="expense">Gastos</option>
+                    <option value="expense">Egresos</option>
                     <option value="income">Ingresos</option>
                     <option value="refund">Reintegros</option>
                     <option value="transfer">Transferencias</option>
@@ -2988,7 +3139,7 @@ export default function App() {
                     className="w-full md:w-auto px-2.5 py-2 md:py-1.5 rounded-xl md:rounded-lg bg-slate-950 border border-slate-800 text-xs"
                   >
                     <option value="all">Todos los tipos</option>
-                    <option value="expense">Gastos</option>
+                    <option value="expense">Egresos</option>
                     <option value="income">Ingresos</option>
                     <option value="transfer">Transferencias</option>
                   </select>
@@ -3044,7 +3195,13 @@ export default function App() {
                           </span>
                         </div>
                         <p className="text-sm font-medium text-slate-100 truncate">{tx.description}</p>
-                        <p className="text-xs text-slate-500">{formatTxType(tx.type)}</p>
+                        <p className="text-xs text-slate-500">
+                          {formatTxType(tx.type)}
+                          {tx.type !== 'transfer' && (() => {
+                            const cat = categories.find((c) => c.id === tx.categoryId);
+                            return cat ? ` · ${cat.name}` : ' · Sin categoría';
+                          })()}
+                        </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
@@ -3101,19 +3258,37 @@ export default function App() {
                       <th className="py-2 pr-4">Fecha</th>
                       <th className="py-2 pr-4">Descripción</th>
                       <th className="py-2 pr-4">Tipo</th>
+                      <th className="py-2 pr-4">Categoría</th>
                       <th className="py-2 pr-4">Estado</th>
                       <th className="py-2 text-right">Monto</th>
                       <th className="py-2 text-right">Acción</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
-                    {filteredTxs.map((tx) => (
+                    {filteredTxs.map((tx) => {
+                      const cat = tx.categoryId ? categories.find((c) => c.id === tx.categoryId) : null;
+                      return (
                       <tr key={tx.id}>
                         <td className="py-3 pr-4 text-slate-400 whitespace-nowrap">
                           {tx.occurredAt.slice(0, 10)}
                         </td>
                         <td className="py-3 pr-4 font-medium">{tx.description}</td>
-                        <td className="py-3 pr-4 text-slate-300">{formatTxType(tx.type)}</td>
+                        <td className="py-3 pr-4 text-slate-300 whitespace-nowrap">{formatTxType(tx.type)}</td>
+                        <td className="py-3 pr-4 text-xs text-slate-300 whitespace-nowrap">
+                          {tx.type === 'transfer' ? (
+                            <span className="text-slate-500">—</span>
+                          ) : cat ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className="h-2 w-2 rounded-full shrink-0"
+                                style={{ backgroundColor: cat.color || '#9fb84d' }}
+                              />
+                              {cat.name}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">Sin categoría</span>
+                          )}
+                        </td>
                         <td className="py-3 pr-4">
                           <span
                             className={`text-xs px-2 py-0.5 rounded-full ${
@@ -3156,7 +3331,8 @@ export default function App() {
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -3616,7 +3792,7 @@ export default function App() {
                         {(
                           [
                             { id: 'all', label: 'Todas' },
-                            { id: 'expense', label: 'Gastos' },
+                            { id: 'expense', label: 'Egresos' },
                             { id: 'income', label: 'Ingresos' }
                           ] as const
                         ).map((f) => (
@@ -3778,7 +3954,7 @@ export default function App() {
                         }}
                         className="px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-sm"
                       >
-                        <option value="expense">Para Gastos</option>
+                        <option value="expense">Para Egresos</option>
                         <option value="income">Para Ingresos</option>
                       </select>
                     </div>
@@ -3840,7 +4016,7 @@ export default function App() {
                                   </span>
                                 </div>
                                 <p className="text-[11px] text-slate-500">
-                                  Aplica a: {r.transactionType === 'income' ? 'Ingresos' : 'Gastos'}
+                                  Aplica a: {r.transactionType === 'income' ? 'Ingresos' : 'Egresos'}
                                 </p>
                               </div>
                               <button
@@ -5093,7 +5269,7 @@ export default function App() {
                         >
                           <option value="all">Todos</option>
                           <option value="income">Ingresos</option>
-                          <option value="expense">Gastos</option>
+                          <option value="expense">Egresos</option>
                         </select>
                         <select
                           value={recRealSort}
@@ -5211,7 +5387,7 @@ export default function App() {
                         >
                           <option value="all">Todos</option>
                           <option value="income">Ingresos</option>
-                          <option value="expense">Gastos</option>
+                          <option value="expense">Egresos</option>
                           <option value="refund">Reintegros</option>
                           <option value="transfer">Transf.</option>
                         </select>
