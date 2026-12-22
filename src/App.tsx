@@ -300,6 +300,7 @@ export default function App() {
   const [filterTo, setFilterTo] = useState('');
   const [filterType, setFilterType] = useState<'all' | TransactionType>('all');
   const [filterAccountId, setFilterAccountId] = useState('');
+  const [filterCategoryId, setFilterCategoryId] = useState('');
 
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, (u) => {
@@ -1808,13 +1809,27 @@ export default function App() {
       if (filterAccountId && tx.accountId !== filterAccountId && tx.destinationAccountId !== filterAccountId) {
         return false;
       }
+      if (filterCategoryId) {
+        const isAdj = !tx.categoryId && tx.description.toLowerCase().includes('ajuste');
+        if (filterCategoryId === '__transfers__' && tx.type !== 'transfer') return false;
+        else if (filterCategoryId === '__adjustments__' && !isAdj) return false;
+        else if (filterCategoryId === '__none__' && (tx.type === 'transfer' || tx.categoryId || isAdj)) return false;
+        else if (
+          filterCategoryId !== '__transfers__' &&
+          filterCategoryId !== '__adjustments__' &&
+          filterCategoryId !== '__none__' &&
+          tx.categoryId !== filterCategoryId
+        ) {
+          return false;
+        }
+      }
       if (q) {
         const hay = `${tx.description} ${tx.merchant || ''} ${tx.operationNumber || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [transactions, searchText, filterFrom, filterTo, filterType, filterAccountId]);
+  }, [transactions, searchText, filterFrom, filterTo, filterType, filterAccountId, filterCategoryId]);
 
   const currentMonth = new Date().toISOString().slice(0, 7);
   const monthlyMetrics = useMemo(() => {
@@ -3093,24 +3108,40 @@ export default function App() {
                 </div>
               )}
               <div className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-semibold">
                     Movimientos ({filteredTxs.length} de {transactions.length})
                   </h3>
-                  {(searchText || filterFrom || filterTo || filterType !== 'all' || filterAccountId) && (
+                  <div className="flex items-center gap-2">
+                    {(searchText || filterFrom || filterTo || filterType !== 'all' || filterAccountId || filterCategoryId) && (
+                      <button
+                        onClick={() => {
+                          setSearchText('');
+                          setFilterFrom('');
+                          setFilterTo('');
+                          setFilterType('all');
+                          setFilterAccountId('');
+                          setFilterCategoryId('');
+                        }}
+                        className="text-xs text-emerald-400 hover:underline px-1"
+                      >
+                        Limpiar filtros
+                      </button>
+                    )}
                     <button
+                      type="button"
                       onClick={() => {
-                        setSearchText('');
-                        setFilterFrom('');
-                        setFilterTo('');
-                        setFilterType('all');
-                        setFilterAccountId('');
+                        if (!recAccountId && accounts[0]) setRecAccountId(filterAccountId || accounts[0].id);
+                        if (filterFrom) setRecFrom(filterFrom);
+                        if (filterTo) setRecTo(filterTo);
+                        setShowReconcileModal(true);
                       }}
-                      className="text-xs text-emerald-400 hover:underline px-1"
+                      className="px-3 py-1.5 rounded-xl md:rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition shrink-0"
                     >
-                      Limpiar filtros
+                      <Scale className="h-3.5 w-3.5" />
+                      Conciliación
                     </button>
-                  )}
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 md:flex md:flex-wrap items-center gap-2">
                   <input
@@ -3155,19 +3186,21 @@ export default function App() {
                       </option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!recAccountId && accounts[0]) setRecAccountId(filterAccountId || accounts[0].id);
-                      if (filterFrom) setRecFrom(filterFrom);
-                      if (filterTo) setRecTo(filterTo);
-                      setShowReconcileModal(true);
-                    }}
-                    className="col-span-2 md:ml-auto px-3 py-2 md:py-1.5 rounded-xl md:rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1.5 transition shrink-0"
+                  <select
+                    value={filterCategoryId}
+                    onChange={(e) => setFilterCategoryId(e.target.value)}
+                    className="w-full md:w-auto px-2.5 py-2 md:py-1.5 rounded-xl md:rounded-lg bg-slate-950 border border-slate-800 text-xs"
                   >
-                    <Scale className="h-3.5 w-3.5" />
-                    Conciliación
-                  </button>
+                    <option value="">Todas las categorías</option>
+                    <option value="__transfers__">Transferencias</option>
+                    <option value="__adjustments__">Ajustes</option>
+                    <option value="__none__">Sin categoría</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -3197,9 +3230,12 @@ export default function App() {
                         <p className="text-sm font-medium text-slate-100 truncate">{tx.description}</p>
                         <p className="text-xs text-slate-500">
                           {formatTxType(tx.type)}
-                          {tx.type !== 'transfer' && (() => {
+                          {(() => {
+                            if (tx.type === 'transfer') return ' · Transferencias';
                             const cat = categories.find((c) => c.id === tx.categoryId);
-                            return cat ? ` · ${cat.name}` : ' · Sin categoría';
+                            if (cat) return ` · ${cat.name}`;
+                            if (tx.description.toLowerCase().includes('ajuste')) return ' · Ajustes';
+                            return ' · Sin categoría';
                           })()}
                         </p>
                       </div>
@@ -3267,6 +3303,7 @@ export default function App() {
                   <tbody className="divide-y divide-slate-800/70">
                     {filteredTxs.map((tx) => {
                       const cat = tx.categoryId ? categories.find((c) => c.id === tx.categoryId) : null;
+                      const isAdj = !cat && tx.type !== 'transfer' && tx.description.toLowerCase().includes('ajuste');
                       return (
                       <tr key={tx.id}>
                         <td className="py-3 pr-4 text-slate-400 whitespace-nowrap">
@@ -3276,7 +3313,10 @@ export default function App() {
                         <td className="py-3 pr-4 text-slate-300 whitespace-nowrap">{formatTxType(tx.type)}</td>
                         <td className="py-3 pr-4 text-xs text-slate-300 whitespace-nowrap">
                           {tx.type === 'transfer' ? (
-                            <span className="text-slate-500">—</span>
+                            <span className="inline-flex items-center gap-1.5 text-sky-300">
+                              <span className="h-2 w-2 rounded-full shrink-0 bg-sky-400" />
+                              Transferencias
+                            </span>
                           ) : cat ? (
                             <span className="inline-flex items-center gap-1.5">
                               <span
@@ -3284,6 +3324,11 @@ export default function App() {
                                 style={{ backgroundColor: cat.color || '#9fb84d' }}
                               />
                               {cat.name}
+                            </span>
+                          ) : isAdj ? (
+                            <span className="inline-flex items-center gap-1.5 text-amber-300">
+                              <span className="h-2 w-2 rounded-full shrink-0 bg-amber-400" />
+                              Ajustes
                             </span>
                           ) : (
                             <span className="text-slate-500">Sin categoría</span>
