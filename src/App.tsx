@@ -147,15 +147,8 @@ export default function App() {
   const [nettingSelectedIds, setNettingSelectedIds] = useState<string[]>([]);
   const [txLinkedId, setTxLinkedId] = useState('');
 
-  // Saldo real de Mercado Pago para conciliar diferencia
-  const [mpLiveBalance, setMpLiveBalance] = useState<{
-    totalAmount: number;
-    availableBalance: number;
-    unavailableBalance: number;
-    currency: CurrencyCode;
-    fetchedAt: string;
-  } | null>(null);
-  const [mpBalanceBusy, setMpBalanceBusy] = useState(false);
+  const [mpManualOpen, setMpManualOpen] = useState(false);
+  const [mpManualInput, setMpManualInput] = useState('');
 
   // Modal de edición completa de movimiento en Movimientos
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
@@ -1096,22 +1089,45 @@ export default function App() {
     }
   }
 
-  async function handleFetchMpBalance() {
+  async function handleAdjustMpBalance(acc: Account, currentBal: number) {
     const u = await ensureSignedIn();
     if (!u) return;
-    setMpBalanceBusy(true);
+    const raw = mpManualInput.replace(/\s/g, '').replace(/\./g, '').replace(',', '.');
+    const realVal = Number(raw);
+    if (Number.isNaN(realVal)) {
+      setStatusMsg('Ingresá un monto válido para el saldo real de Mercado Pago.');
+      return;
+    }
+    const diff = Number((realVal - currentBal).toFixed(2));
+    if (Math.abs(diff) < 0.01) {
+      setStatusMsg('El saldo ya está conciliado (diferencia $0,00).');
+      return;
+    }
+    setBusy(true);
     try {
-      const idToken = await u.getIdToken();
-      const res = await fetch('/api/mercadopago/balance', {
-        headers: { Authorization: `Bearer ${idToken}` }
+      const txTypeAdj: TransactionType = diff < 0 ? 'expense' : 'income';
+      await addDoc(collection(db, 'transactions'), {
+        ownerId: u.uid,
+        type: txTypeAdj,
+        status: 'confirmed',
+        accountId: acc.id,
+        amount: Math.abs(diff),
+        currency: acc.currency,
+        occurredAt: new Date().toISOString(),
+        description: `Ajuste según saldo real ${acc.name}`,
+        notes: `Saldo Bilanx ${formatMoney(currentBal, acc.currency)} → Saldo real ${formatMoney(realVal, acc.currency)}`,
+        source: 'manual',
+        createdAt: new Date().toISOString()
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'No se pudo consultar el saldo de Mercado Pago.');
-      setMpLiveBalance(data);
+      setMpManualOpen(false);
+      setMpManualInput('');
+      setStatusMsg(
+        `Ajuste registrado (${txTypeAdj === 'expense' ? 'Egreso' : 'Ingreso'} de ${formatMoney(Math.abs(diff), acc.currency)}). Saldo actualizado.`
+      );
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Error consultando saldo de Mercado Pago.');
+      handleFirestoreError(err, OperationType.CREATE, 'transactions');
     } finally {
-      setMpBalanceBusy(false);
+      setBusy(false);
     }
   }
 
@@ -2195,10 +2211,6 @@ export default function App() {
                           acc.id === mpAccountId ||
                           acc.name.toLowerCase().includes('mercado pago') ||
                           (acc.institution || '').toLowerCase().includes('mercado pago');
-                        const mpDiff =
-                          isMpAcc && mpLiveBalance
-                            ? Number((mpLiveBalance.availableBalance - bal).toFixed(2))
-                            : null;
                         return (
                           <div
                             key={acc.id}
@@ -2238,45 +2250,74 @@ export default function App() {
                                   {isMpAcc && (
                                     <button
                                       type="button"
-                                      disabled={mpBalanceBusy}
-                                      onClick={handleFetchMpBalance}
-                                      className="w-full py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-medium flex items-center justify-center gap-1 transition disabled:opacity-50"
-                                      title="Consultar saldo real actual en Mercado Pago y calcular diferencia"
+                                      onClick={() => {
+                                        setMpManualOpen((prev) => !prev);
+                                        setMpManualInput('');
+                                      }}
+                                      className="w-full py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 text-[11px] font-medium flex items-center justify-center gap-1 transition"
+                                      title="Ingresar saldo real actual de Mercado Pago y ajustar diferencia"
                                     >
-                                      <RefreshCw className={`h-3 w-3 ${mpBalanceBusy ? 'animate-spin' : ''}`} />
+                                      <RefreshCw className="h-3 w-3" />
                                       Saldo MP
                                     </button>
                                   )}
                                 </div>
                               </div>
                             </div>
-                            {isMpAcc && mpLiveBalance && mpDiff !== null && (
-                              <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <span className="text-slate-400">
-                                  Saldo real MP:{' '}
-                                  <strong className="text-slate-100">
-                                    {formatMoney(mpLiveBalance.availableBalance, mpLiveBalance.currency)}
-                                  </strong>
-                                  {mpLiveBalance.unavailableBalance > 0 && (
-                                    <span className="text-[11px] text-slate-500">
-                                      {' '}
-                                      (+{formatMoney(mpLiveBalance.unavailableBalance, mpLiveBalance.currency)} a liberar)
-                                    </span>
+                            {isMpAcc && mpManualOpen && (() => {
+                              const parsedManual = Number(
+                                mpManualInput.replace(/\s/g, '').replace(/\./g, '').replace(',', '.')
+                              );
+                              const hasValidManual =
+                                mpManualInput.trim() !== '' && !Number.isNaN(parsedManual);
+                              const manualDiff = hasValidManual
+                                ? Number((parsedManual - bal).toFixed(2))
+                                : null;
+                              return (
+                                <div className="pt-2.5 border-t border-slate-800/80 space-y-2 text-xs">
+                                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      value={mpManualInput}
+                                      onChange={(e) => setMpManualInput(e.target.value)}
+                                      placeholder="Pegá tu saldo real en MP (ej: 579200,30)"
+                                      className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={busy || manualDiff === null || Math.abs(manualDiff) < 0.01}
+                                      onClick={() => handleAdjustMpBalance(acc, bal)}
+                                      className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shrink-0 disabled:opacity-40"
+                                    >
+                                      Ajustar según saldo real
+                                    </button>
+                                  </div>
+                                  {manualDiff !== null && (
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-slate-400">
+                                        {Math.abs(manualDiff) < 0.01
+                                          ? 'Coincide exacto con Bilanx.'
+                                          : manualDiff < 0
+                                            ? `Se generará un Egreso de ${formatMoney(Math.abs(manualDiff), acc.currency)}.`
+                                            : `Se generará un Ingreso de ${formatMoney(manualDiff, acc.currency)}.`}
+                                      </span>
+                                      <span
+                                        className={`font-semibold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                                          Math.abs(manualDiff) < 0.01
+                                            ? 'bg-emerald-500/15 text-emerald-300'
+                                            : 'bg-amber-500/15 text-amber-300'
+                                        }`}
+                                      >
+                                        {Math.abs(manualDiff) < 0.01
+                                          ? 'Conciliado ✓'
+                                          : `Dif: ${manualDiff > 0 ? '+' : ''}${formatMoney(manualDiff, acc.currency)}`}
+                                      </span>
+                                    </div>
                                   )}
-                                </span>
-                                <span
-                                  className={`font-semibold px-2 py-0.5 rounded-full ${
-                                    Math.abs(mpDiff) < 0.01
-                                      ? 'bg-emerald-500/15 text-emerald-300'
-                                      : 'bg-amber-500/15 text-amber-300'
-                                  }`}
-                                >
-                                  {Math.abs(mpDiff) < 0.01
-                                    ? 'Conciliado ✓'
-                                    : `Dif: ${mpDiff > 0 ? '+' : ''}${formatMoney(mpDiff, acc.currency)}`}
-                                </span>
-                              </div>
-                            )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })}

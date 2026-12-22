@@ -14,7 +14,7 @@ export function formatTxType(type: Transaction['type']): string {
   if (type === 'income') return 'Ingreso';
   if (type === 'transfer') return 'Transferencia';
   if (type === 'refund') return 'Reintegro';
-  return 'Gasto';
+  return 'Egreso';
 }
 
 export function formatTxStatus(status: Transaction['status']): string {
