@@ -69,6 +69,13 @@ export default async function handler(req, res) {
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!balRes.ok) {
+      if (balRes.status === 403) {
+        return res.status(403).json({
+          code: 'mp_balance_forbidden',
+          error:
+            'Mercado Pago restringe la consulta automática de saldo en cuentas vinculadas por OAuth. Podés verificar la diferencia usando el Modo Conciliación en Movimientos.'
+        });
+      }
       const errText = await balRes.text();
       return res.status(502).json({ error: `No se pudo consultar el saldo en Mercado Pago: ${errText}` });
     }
